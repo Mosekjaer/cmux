@@ -6,6 +6,7 @@
 mod accounts;
 mod backend;
 mod browser;
+mod gitdiff;
 mod browser_provider;
 mod keys;
 mod model;

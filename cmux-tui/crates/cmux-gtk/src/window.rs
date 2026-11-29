@@ -24,6 +24,7 @@ use crate::accounts::{self, Accounts};
 use crate::settings::Settings;
 use crate::terminal::TerminalView;
 
+mod changes;
 mod preferences;
 
 /// The commands of the window: label, action name and default shortcut.
@@ -46,6 +47,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Fokus op", "focus-up", "<Ctrl><Shift>Up"),
     ("Fokus ned", "focus-down", "<Ctrl><Shift>Down"),
     ("Søg i terminalen", "find", "<Ctrl><Shift>f"),
+    ("Vis ændringer (git diff)", "changes", "<Ctrl><Shift>g"),
     ("Kopiér markering", "copy", "<Ctrl><Shift>c"),
     ("Indsæt", "paste", "<Ctrl><Shift>v"),
     ("Kommandopalet", "command-palette", "<Ctrl><Shift>p"),
@@ -247,6 +249,7 @@ impl Window {
         pane_menu.append(Some("Ny fane"), Some("win.new-tab"));
         pane_menu.append(Some("Ny browser-fane"), Some("win.new-browser"));
         pane_menu.append(Some("Søg i terminalen"), Some("win.find"));
+        pane_menu.append(Some("Vis ændringer"), Some("win.changes"));
         pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
@@ -552,6 +555,7 @@ impl Window {
         add("new-browser", Box::new(Window::new_browser));
         add("command-palette", Box::new(Window::command_palette));
         add("find", Box::new(Window::find));
+        add("changes", Box::new(Window::show_changes));
         add("open-folder", Box::new(Window::choose_folder));
         add("zoom-in", Box::new(|w| w.zoom(1.0)));
         add("zoom-out", Box::new(|w| w.zoom(-1.0)));
