@@ -1,0 +1,86 @@
+# cmux on Linux: parity with the macOS app
+
+Status of each macOS feature on Linux, where the Linux side is the `cmux-tui`
+engine plus the Tallymux GTK frontend (`cmux-tui/crates/cmux-gtk`).
+
+Measured on Ubuntu 26.04, GNOME on Wayland, x86_64, branch `linux-port`.
+"Evidence" names what was run. UI evidence comes from
+`cmux-tui/crates/cmux-gtk/tests/ui-smoke.sh`, which runs the window on Xvfb and
+plays real key and pointer events through XTEST; Wayland lets no client inject
+input, so nothing here was driven on the live GNOME session.
+
+Status: **done** (works, with evidence), **partial** (works with a stated gap),
+**missing** (not built), **n/a** (Apple-only, see non-goals in
+`.plans/0001-linux-port.md`).
+
+## Engine
+
+| Item | Status | Evidence |
+|---|---|---|
+| Builds from the fork | done | `scripts/linux/bootstrap.sh`; `cargo build --release -p cmux-tui` |
+| Runs as a user service | done | `systemctl --user is-active cmux-tui.service` gives `active`; socket `/run/user/1000/cmux-tui-1000/main.sock` |
+| Terminals inherit the graphical session | done | a shell in the service prints `WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0`, empty `VTE_VERSION` |
+| CLI | done | `cmux` is a symlink to `cmux-tui`; `cmux workspace list`, `cmux terminal <id> screen read` |
+| Engine test suite on this machine | missing | `cargo test -p cmux-tui-core` has not been run here |
+
+## Tallymux
+
+| macOS feature | Status | Evidence / gap |
+|---|---|---|
+| Workspaces in a sidebar | done | Ctrl+Shift+N creates one; rows show name, directory, unread count |
+| Open a folder as a workspace | done | `tallymux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
+| Rename and close workspace | partial | dialogs and actions exist (Ctrl+Shift+R, menu); not exercised by a UI test |
+| Reorder workspaces by drag | missing | |
+| Splits | done | Ctrl+Shift+D / E; keyboard focus moves to the new pane; new pane starts in the focused shell's directory |
+| Divider drag stored in the session | partial | `pane.split_ratio.set` is sent on drag; not exercised by a UI test |
+| Directional focus | done | Ctrl+Shift+Left after two splits moved typing to the left pane |
+| Tabs in a pane | partial | new tab, switch by click, close (Ctrl+Shift+W); no close button on the tab, no rename, no drag between panes |
+| Terminal rendering | done | colours, bold, italic, underline, inverse, CJK, emoji, 16-colour palette rendered from the session's render stream |
+| Keyboard input | done | text through the input method, named keys and Ctrl/Alt chords through the session's encoder |
+| Paste | partial | Ctrl+Shift+V writes the clipboard text; it is not bracketed, so a multi-line paste runs line by line in a shell |
+| Selection and copy | done | drag selects, Ctrl+Shift+C copies, pasted back in the same test |
+| Mouse in terminal programs | partial | clicks and wheel are sent with `terminal.input.mouse`; drag is always a local selection, and nothing was tested inside vim or htop |
+| Scrollback | done | wheel moved the view into history (`seq 200` showed 163 to 181) |
+| Search in terminal | missing | |
+| Notification rings and panel | done | unread dot on tab, ring on pane, count on workspace row and header; Ctrl+Shift+J jumped to the terminal and cleared the count |
+| Desktop notifications | partial | sent through `GNotification` with a click action; not observed on the live desktop, since the tests run on Xvfb |
+| Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; no agent has reported state yet, see hooks below |
+| Agent hooks for Claude Code | missing | `cmux agent hook install claude` refuses: `~/.claude-5x/settings.json` is a symlink to `~/.claude/settings.json` |
+| Browser panes | done | Ctrl+Shift+L, typed `example.com`, the page rendered in the pane through headless Google Chrome leased with `register-browser-provider` |
+| Browser input | partial | pointer, wheel, key and text are sent; only address-bar navigation was verified |
+| Browser automation for agents | partial | the engine owns the pages, so its browser operations apply; not exercised with an agent |
+| Command palette | done | Ctrl+Shift+P, typed `split n`, Enter: the pane count went from 1 to 2 |
+| Settings window | missing | font, theme and shortcuts are fixed in code |
+| Session restore | partial | after `server stop` and `server start` the workspace, both panes and their terminals were back; the shells are new processes |
+| Reconnect after engine loss | partial | the window shows the error page and retries every 2 s; not exercised by a UI test |
+| Multiple windows | missing | one window per process |
+| SSH and remote | missing | engine supports it; no UI |
+| Diff viewer, agent chat | missing | need the WebKitGTK pane |
+| Cloud VMs | missing | engine CLI only |
+| Plugins and sidebar plugins | missing | |
+| Auto-update, menu bar extra, Finder services, iOS pairing, simulator, tunnel extension, computer use | n/a | |
+
+## Known defects
+
+- After a pane with bash becomes narrower, the cursor is drawn about 13
+  columns left of the prompt's end until the next key press. The engine itself
+  reports that column (`terminal <id> screen read --details`). A bash started
+  with `--norc` does not show it, so it comes from readline's redraw of the
+  prompt with Ghostty's shell integration, not from the frontend.
+- If the engine is started from a VTE terminal, `VTE_VERSION` leaks to its
+  shells, `/etc/profile.d/vte.sh` appends an OSC ending in a backslash to
+  `PS0`, and Ghostty's `${ __ghostty_preexec_hook; }` is then printed
+  literally before each command's output. The systemd unit clears the
+  variable; `cmux-tui server start` from GNOME Terminal still shows it.
+- Wide glyphs from fallback fonts sit slightly below the baseline.
+- Drawing speed is not measured.
+
+## Changes to upstream code
+
+Kept small so `git merge upstream/main` stays cheap:
+
+- `cmux-tui/Cargo.toml`: `crates/cmux-gtk` added as a non-default member.
+- `cmux-tui/bindings/rust` (SDK): unknown fields are ignored instead of
+  failing a stream; `NotificationSnapshot.read_by`; `ack_notifications` and
+  `clear_notifications`. The engine at this revision sends `graphics`,
+  `history_epoch` and `read_by`, which the SDK rejected.

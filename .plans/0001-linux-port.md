@@ -4,6 +4,20 @@ Mål: cmux kører som daglig driver på denne maskine (Ubuntu 26.04, GNOME på W
 
 Færdig betyder: paritetsmatricen i `docs/linux/parity.md` har ingen røde rækker uden for non-goals, hver grøn række har en kommando eller et skærmbillede som bevis, og en ren `scripts/linux/bootstrap.sh && scripts/linux/install-user.sh` giver en cmux, der starter fra GNOME's app-oversigt efter genstart.
 
+## Status
+
+Fase 0 og 1 er færdige, og M1 til M4 er delvist bygget. Den målte status pr. funktion står i `docs/linux/parity.md`; listen her er kun det korte overblik.
+
+| Del | Status |
+|---|---|
+| Fase 0: toolchain, motor bygget fra forken | Færdig. `cmux-tui` bygger og kører; motorens egen testsuite er ikke kørt på maskinen |
+| Fase 1: motor som `systemd --user`, installer, `.desktop` | Færdig. Claude Code-hooks mangler, se risici |
+| M1: vindue og terminal | Færdig |
+| M2: splits, faner, daglig brug | Det meste. Mangler omdøbning og træk af faner, søgning, flere vinduer, bracketed paste |
+| M3: notifikationer, palet, indstillinger | Notifikationer og kommandopalet færdige. Indstillingsvindue og SSH-dialog mangler |
+| M4: browser og web-ruder | Browser-ruder virker via Google Chrome. Diff-viser, agent-chat og plugins mangler |
+| Fase 3: luk huller og bevis | Ikke begyndt |
+
 ## Skærme
 
 ```wireframe desktop: cmux — flowdule-api
@@ -120,7 +134,7 @@ Forken ligger i `~/Documents/dev/cmux` med `origin = Mosekjaer/cmux` og `upstrea
 
 **Motoren kører allerede på Linux.** `cmux-tui/` er et Rust-workspace med workspaces, splits, faner, browser-ruder via CDP, agent-hooks, sessionsjournal, plugins, remote og et kontrol-socket. Terminaltilstanden kommer fra libghostty-vt, bygget fra `ghostty`-submodulet med Zig 0.16.0. Upstream bygger den til `x86_64-unknown-linux-musl` i CI.
 
-**Motoren er lavet til flere frontends.** `cmux-tui/spec/frontends.md` beskriver kontrakten: frontend'en forbinder til Unix-socket'et, abonnerer på træet af workspaces, og tilslutter hver terminal i render-tilstand. Serveren sender færdige, stylede tekstrækker (`render-state`, `render-delta`); frontend'en tegner dem og sender taster tilbage. Der skal ikke køre en terminalemulator i GUI'en. `cmux-tui/frontends/web` er en fungerende referenceklient i React på ca. 100 filer, og `cmux-tui/bindings/rust` er et typet Rust-SDK til protokollen.
+**Motoren er lavet til flere frontends.** Det offentlige resource-API (`cmux.protocol/2`, `cmux-tui/spec/resource-api-v2.md`) giver en frontend alt, hvad den skal bruge: en strøm af sessionens træ som snapshot og deltaer, og pr. terminal en strøm af færdige, stylede tekstrækker. Frontend'en tegner rækkerne og sender taster og mus tilbage; der kører ingen terminalemulator i GUI'en. `cmux-tui/bindings/rust` er et typet Rust-SDK til API'et, og `cmux-tui/frontends/web` er en referenceklient i React.
 
 Upstream udgiver også en Chromium-baseret Linux-GUI ("cmux Browser"), men den udvikles i et privat repo og er derfor ikke en del af denne plan.
 
@@ -193,12 +207,24 @@ Fuld Ghostty-rendering med GPU, som på macOS.
 Ghosttys indlejringsflade findes til Metal; Linux-appen er Ghosttys egen GTK-app og kan ikke indlejres. Kræver arbejde i Ghostty-forken i Zig.
 ````
 
+```callout decision Det offentlige API via cmux-sdk, ikke den private frontend-protokol
+`cmux-gtk` bruger `cmux.protocol/2` gennem `cmux-sdk`. Den private v12-protokol i `spec/frontends.md` bruges kun til browser-udbyderen, som ikke findes i det offentlige API. SDK'et er blokerende, så det kører på egne tråde: én for sessionens hændelser, én for kommandoer i rækkefølge, og én pr. tilsluttet terminal eller browser.
+```
+
+```callout decision SDK'et ignorerer ukendte felter
+Motoren sender felter, SDK'et i samme commit ikke kender (`graphics`, `history_epoch`, `read_by`), og SDK'et afviste hele strømmen på dem. I forken ignoreres ukendte felter, så en lidt nyere motor ikke kobler GUI'en af. Det er en bevidst afvigelse fra upstream og står i `docs/linux/parity.md`.
+```
+
+```callout decision M3 og M4 blev bygget af én, ikke af et agent-team
+Notifikationer, palet og browser hænger alle i `window.rs` og den samme tilstand, så to forfattere ville have redigeret de samme funktioner. De resterende dele (indstillinger, WebKitGTK-rude, SSH-dialog) er adskilte filer og egner sig til et team.
+```
+
 ```callout decision Terminaler tegnes fra serverens render-rækker
-Første version tegner med Pango. Bliver scroll-hastigheden for lav i store ruder, skiftes tegnelaget til et glyf-atlas i `GtkGLArea` uden at ændre protokolsiden. Musestøtte i terminalprogrammer (vim, htop) løses ved at tilføje en `send-mouse`-kommando i `cmux-tui-core`; spec'en nævner den selv som manglende.
+Første version tegner med Pango og cairo i en `GtkDrawingArea`. Bliver scroll-hastigheden for lav i store ruder, skiftes tegnelaget til et glyf-atlas i `GtkGLArea` uden at ændre protokolsiden. Mus sendes med `terminal.input.mouse`, som findes i det offentlige API; et træk er altid en lokal markering.
 ```
 
 ```callout decision Browser-ruder kører i Chromium via motoren, ikke i WebKitGTK
-Motoren viser browser-ruder ved at streame frames fra en CDP-udbyder og tage mus og taster retur. `cmux-gtk` starter en Chromium med remote debugging og melder den til med `register-browser-provider`. Så ejer motoren browseren, og agenternes browser-automation virker på præcis de faner, man ser. En indlejret WebKitGTK-visning ville være usynlig for motoren og dermed for agenterne. WebKitGTK bruges kun til de lokale HTML-visninger (`webviews/` til diff, `agent-chat/`).
+Motoren viser browser-ruder ved at streame frames fra en CDP-udbyder og tage mus og taster retur. `cmux-gtk` starter Chrome headless med remote debugging og melder den til med `register-browser-provider`. Det er afprøvet: en fane med `example.com` vises i ruden. Så ejer motoren browseren, og agenternes browser-automation virker på præcis de faner, man ser. En indlejret WebKitGTK-visning ville være usynlig for motoren og dermed for agenterne. WebKitGTK bruges kun til de lokale HTML-visninger (`webviews/` til diff, `agent-chat/`).
 ```
 
 ```callout decision Eget navn: Tallymux
@@ -381,63 +407,63 @@ flowchart LR
 *Rækkefølgen af faser og milepæle som flowchart. Bemærk at M2 er punktet, hvor cmux-gtk kan afløse den nuværende terminal i daglig brug; M3 og M4 afhænger ikke af hinanden og bygges parallelt af et agent-team, når M2 er færdig.*
 
 ```steps Fase 0 — toolchain og baseline
-- [ ] `apt install clang libsqlite3-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev`; Zig 0.16.0 til `~/.local/zig-0.16.0`
-- [ ] `git submodule update --init --depth 1 ghostty`
-- [ ] `cargo build --release -p cmux-tui` i `cmux-tui/`; notér fejl og rettelser
+- [x] `apt install clang libsqlite3-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev`; Zig 0.16.0 til `~/.local/zig-0.16.0`
+- [x] `git submodule update --init --depth 1 ghostty`
+- [x] `cargo build --release -p cmux-tui` i `cmux-tui/`; notér fejl og rettelser
 - [ ] `cargo test -p cmux-tui-core -p cmux-pty -p ghostty-vt`
 - [ ] Kør `cmux-tui` i Ghostty: workspace, split, fane, genstart og gendannelse
 - [ ] Byg og kør `cmux-tui/frontends/web` mod den lokale motor som levende reference for protokollen
-- [ ] Skriv `docs/linux/parity.md`: én række pr. action og feature-familie i `spec/inventory.json` plus macOS-featurelisten
+- [x] Skriv `docs/linux/parity.md`: én række pr. action og feature-familie i `spec/inventory.json` plus macOS-featurelisten
 - [ ] Verifikation: `cmux-tui identify` svarer med `protocol: 12`; `parity.md` har ingen rækker med motor-status "ukendt"
 ```
 
 ```steps Fase 1 — motoren som fast tjeneste
-- [ ] `scripts/linux/bootstrap.sh` og `install-user.sh`
-- [ ] `cmux-tui.service` som `systemd --user`
+- [x] `scripts/linux/bootstrap.sh` og `install-user.sh`
+- [x] `cmux-tui.service` som `systemd --user`
 - [ ] `scripts/linux/cmux`-shim for de verber, `skills/` og hooks bruger
 - [ ] Claude Code-hooks sat op efter `cmux-tui/docs/agent-hooks.md`; Linux-udgave af `cmux-claude-wrapper`
 - [ ] Verifikation: efter genstart er `systemctl --user is-active cmux-tui` "active", og en hook fra Claude Code giver en notifikationspost i `cmux-tui list-agents`
 ```
 
 ```steps M1 — vindue og én terminal
-- [ ] Crate `cmux-gtk` i workspacet; `AdwApplication` med enkeltinstans
-- [ ] `client.rs`: forbind, `identify`, `set-client-info`, `subscribe` med deltaer, genforbindelse
-- [ ] `tree.rs`: snapshot fra `list-workspaces` + deltaer, `tree-changed` som fuld resync
-- [ ] Sidebar med workspaces; valg skifter indhold
-- [ ] `terminal_view.rs`: `attach-surface` i render-tilstand, tegn rækker og markør, tema fra serverens farver
-- [ ] `keys.rs`: taster, tekst, IME, indsæt med `paste:true`
-- [ ] Størrelse: px til celler, `resize-attached-view`, tag geometrien
-- [ ] Skærmen "motoren svarer ikke" med genstart-knap
+- [x] Crate `cmux-gtk` i workspacet; `AdwApplication` med enkeltinstans
+- [x] `backend.rs`: forbind via `cmux-sdk`, `session.events` med snapshot og deltaer, genforbindelse
+- [x] `model.rs`: snapshot + deltaer fra `session.events`
+- [x] Sidebar med workspaces; valg skifter indhold
+- [x] `terminal.rs`: `terminal.attach`, tegn rækker og markør, farver fra serveren
+- [x] `keys.rs`: taster, tekst, IME, indsæt med `paste:true`
+- [x] Størrelse: px til celler, `resize-attached-view`, tag geometrien
+- [x] Skærmen "motoren svarer ikke" med genstart-knap
 - [ ] Verifikation: `vim`, `htop` og `claude` kører korrekt i ét vindue; resize giver ingen forskudte rækker
 ```
 
 ```steps M2 — splits, faner, daglig brug
-- [ ] `layout.rs`: split-træ til indlejrede `GtkPaned`, stabile split-id'er, `set-split-ratio` under træk
+- [x] Split-træ til indlejrede `GtkPaned` i `window.rs`, `pane.split_ratio.set` under træk
 - [ ] Fanebjælke pr. rude: ny, luk, omdøb, flyt mellem ruder
 - [ ] Fokus med tastatur i fire retninger; flash af fokuseret rude
 - [ ] Scrollback med `read-scrollback`, markering med mus, kopiér, søg i terminal
 - [ ] `send-mouse` og `send-focus` i `cmux-tui-core` med test, og videresendelse fra `terminal_view.rs`
 - [ ] Workspaces: opret, luk, omdøb, træk-og-slip-rækkefølge, placering af nye
 - [ ] Vinduets projektion gemmes med `put-frontend-projection`; flere vinduer
-- [ ] Tom tilstand og "Åbn mappe som workspace"; `.desktop`-handling
+- [x] Tom tilstand og "Åbn mappe som workspace"; `.desktop`-handling
 - [ ] Verifikation: en hel arbejdsdag i cmux-gtk uden at åbne en anden terminal; luk og åbn GUI'en, alle terminaler er der stadig
 ```
 
 ```steps M3 — notifikationer, palet, indstillinger
-- [ ] Notifikationsring på rude, fane og workspace-række; ulæst-tæller i headerbar
-- [ ] Notifikationspanel; "gå til nyeste ulæste"; `ack-tab-notifications` ved visning
-- [ ] `GNotification` med klik, der åbner den rigtige rude
-- [ ] Agent-status i sidebar fra `list-agents`
-- [ ] Kommandopalet med `nucleo`; alle actions fra `spec/inventory.json`
+- [x] Notifikationsring på rude, fane og workspace-række; ulæst-tæller i headerbar
+- [x] Notifikationspanel; "gå til nyeste ulæste"; `ack-tab-notifications` ved visning
+- [x] `GNotification` med klik, der åbner den rigtige rude
+- [x] Agent-status i sidebar fra `list-agents`
+- [x] Kommandopalet med delsekvens-match over vinduets handlinger og workspaces (ikke `nucleo`, ikke hele `spec/inventory.json`)
 - [ ] Indstillingsvindue: genveje, font, tema, placering af nye workspaces
 - [ ] SSH/remote: tilslutningsdialog og status
 - [ ] Verifikation: Claude Code stiller et spørgsmål i et skjult workspace; GNOME viser notifikationen, og klik fører til ruden
 ```
 
 ```steps M4 — browser og web-ruder
-- [ ] `browser_provider.rs`: start Google Chrome med remote debugging på loopback, `register-browser-provider`, hold mål synkroniseret
-- [ ] `browser_view.rs`: frames, guarded mus og hjul, taster, tekstindsætning
-- [ ] Omnibar: adresse, frem, tilbage, genindlæs, historik
+- [x] `browser_provider.rs`: start Google Chrome med remote debugging på loopback, `register-browser-provider`, hold mål synkroniseret
+- [x] `browser.rs`: frames, guarded mus og hjul, taster, tekstindsætning (kun navigation er testet)
+- [x] Adresselinje: adresse eller søgning, frem, tilbage, genindlæs (ingen historik-forslag)
 - [ ] `web_pane.rs`: WebKitGTK til `webviews/` (diff) og `agent-chat/`
 - [ ] Plugins og sidebar-plugins
 - [ ] Verifikation: en agent kører `cmux-browser`-skillens snapshot-og-klik-flow mod en synlig browser-rude, og klikket ses i ruden
@@ -456,16 +482,20 @@ flowchart LR
 `spec/frontends.md` kalder protokol v12 en privat frontend-grænseflade, og upstream committer dagligt. En merge fra upstream kan ændre events, som `cmux-gtk` bygger på. Modtræk: brug `cmux-sdk` frem for håndskrevet JSON, kør frontend-testene efter hver merge, og merge i små bidder.
 ```
 
-```callout risk Render-tilstand mangler mus og fokus
-Spec'en siger, at render-tilstand ikke har mus- eller fokusinput, og at `send-mouse` og `send-focus` er påkrævede fremtidige primitiver. Uden dem virker mus ikke i vim, htop og tmux. De skal bygges i `cmux-tui-core` i forken, og `spec/inventory.json` skal opdateres, ellers fejler upstreams CI-kontrol. Fase 0 bekræfter først, om de er kommet til siden spec'en blev skrevet.
+```callout risk Claude Code-hooks kan ikke installeres automatisk
+`cmux agent hook install claude` nægter at skrive, fordi `~/.claude-5x/settings.json` er et symlink til `~/.claude/settings.json`. Uden hooks melder Claude Code ikke "venter på svar" til motoren, og notifikationsringene bliver kun udløst af `cmux notification create`. Løsningen er en beslutning om, hvor hook-linjerne skal bo, se åbne spørgsmål.
 ```
 
 ```callout risk Tegnehastighed med Pango
 Et layout pr. række er enkelt, men fuldskærms-scroll i en stor rude kan blive langsomt i forhold til Ghosttys GPU-renderer. Måles i M1 med `cat` af en stor fil. Falder det under 60 billeder i sekundet i en rude på 200×60 celler, skiftes tegnelaget til glyf-atlas i `GtkGLArea`.
 ```
 
-```callout risk Browser-udbyderen er skrevet til upstreams Chromium
-`register-browser-provider` er lavet til cmux Browser, som selv er udbyderen. Kontrakten er dokumenteret og kræver kun et CDP-endpoint på loopback og en liste af mål, men det er uprøvet med en almindelig Chromium. Frames kommer som screencast via motoren, så skarphed og forsinkelse er dårligere end en indlejret webvisning. Afprøves som det første i M4, før resten af browser-UI'et bygges.
+```callout risk Browser-ruder er et billede af en side
+Frames kommer som screencast fra Chrome via motoren. Ruden får sidens pixels i rudens størrelse, men tekstmarkering, kontekstmenu, downloads og filvalg i siden findes ikke, og forsinkelsen er højere end i en indlejret webvisning. Kun adresselinje-navigation er verificeret; klik, hjul og taster sendes, men er ikke testet mod en rigtig side.
+```
+
+```callout risk Markør efter resize i bash
+Når en rude med bash bliver smallere, står markøren ca. 13 kolonner for langt til venstre indtil næste tastetryk. Motoren rapporterer selv den kolonne, og en bash uden shell-integration har ikke fejlen. Årsagen ligger i samspillet mellem readlines gentegning og Ghosttys shell-integration og er ikke fundet.
 ```
 
 ```callout risk Zig- og Ghostty-versioner
@@ -478,4 +508,21 @@ Cloud-VM'er og relays bruger Manaflows tjenester (`web/`, `workers/`, under BUSL
 
 ```callout warning Licens
 Repoet er GPL-3.0-or-later (BUSL-1.1 for serverdelene). `cmux-gtk` bliver GPL-3.0-or-later. Forken må ændres og bruges frit; deles binærer med andre, skal kilden følge med.
+```
+
+## Åbne spørgsmål
+
+```questions
+- `~/.claude-5x/settings.json` er et symlink til `~/.claude/settings.json`, så `cmux agent hook install claude` nægter at skrive. Hvor skal cmux-hooks til Claude Code bo?
+  - Skriv dem i `~/.claude/settings.json` (gælder alle profiler)
+  - Jeg tilføjer dem selv
+  - Drop hooks; brug kun `cmux notification create`
+- Appen hedder "Tallymux" som arbejdsnavn. Skal den hedde noget andet?
+  - Behold Tallymux
+  - Andet navn
+- Hvad skal bygges først af det, der mangler?
+  - Indstillinger (font, tema, genveje)
+  - Diff-viser og agent-chat (WebKitGTK-rude)
+  - Fane-håndtering (omdøb, træk, luk-knap) og søgning i terminal
+  - SSH/remote-dialog
 ```
