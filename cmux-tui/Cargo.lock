@@ -711,6 +711,7 @@ dependencies = [
  "cmux-sdk",
  "gtk4",
  "libadwaita",
+ "libc",
  "pangocairo",
  "serde_json",
  "unicode-segmentation",

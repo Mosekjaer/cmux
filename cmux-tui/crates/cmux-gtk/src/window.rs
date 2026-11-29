@@ -277,6 +277,13 @@ impl Window {
             building: Rc::new(Cell::new(false)),
         };
         this.install_actions(app);
+        // Closing the window ends the browser provider's Chrome.
+        let closing = this.clone();
+        app.connect_shutdown(move |_| {
+            if let Ok(state) = closing.state.try_borrow() {
+                state.provider.shutdown();
+            }
+        });
         this.connect_sidebar();
         this.connect_notifications(app);
         this.refresh();
@@ -802,6 +809,15 @@ impl Window {
     }
 
     fn restart_engine(&self) {
+        // Only the default session belongs to the systemd unit. A window on
+        // another session must not restart the user's engine.
+        let session = std::env::var("TALLYMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
+        if session != "main" {
+            self.ui.toasts.add_toast(adw::Toast::new(&format!(
+                "Sessionen \u{201c}{session}\u{201d} styres ikke af cmux-tui.service"
+            )));
+            return;
+        }
         let result = std::process::Command::new("systemctl")
             .args(["--user", "restart", "cmux-tui.service"])
             .status();

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -32,6 +33,8 @@ enum Message {
     Tabs(BrowserTabs),
     /// The session was restarted: the old lease is gone with its connection.
     SessionRestarted,
+    /// The window is closing: stop Chrome and end the thread.
+    Shutdown,
 }
 
 #[derive(Clone)]
@@ -54,6 +57,10 @@ impl BrowserProvider {
                         match message {
                             Message::Tabs(tabs) => wanted = tabs,
                             Message::SessionRestarted => provider.lease = None,
+                            Message::Shutdown => {
+                                provider.reset();
+                                return;
+                            }
                         }
                     }
                     if let Err(error) = provider.reconcile(&wanted) {
@@ -69,6 +76,10 @@ impl BrowserProvider {
 
     pub fn set_tabs(&self, tabs: BrowserTabs) {
         let _ = self.messages.send(Message::Tabs(tabs));
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.messages.send(Message::Shutdown);
     }
 
     pub fn session_restarted(&self) {
@@ -207,7 +218,20 @@ fn start_chrome() -> Result<Chrome, String> {
 
     let mut child = None;
     for program in CHROME_CANDIDATES {
-        let spawned = Command::new(program)
+        let mut command = Command::new(program);
+        // Chrome must not outlive the window, however the window ends. The
+        // kernel delivers SIGTERM to Chrome when this process dies.
+        // SAFETY: prctl is async-signal-safe and touches no memory of the
+        // parent; it only sets a flag on the freshly forked child.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let spawned = command
             .arg("--headless=new")
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
