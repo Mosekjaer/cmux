@@ -104,6 +104,25 @@ fn untracked(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The branch of the repository that contains `directory`, and whether it
+/// has uncommitted changes. `None` outside a repository.
+pub fn summary(directory: &Path) -> Option<(String, bool)> {
+    let output = git(directory, &["status", "--porcelain=v2", "--branch"]).ok()?;
+    Some(parse_summary(&output))
+}
+
+fn parse_summary(output: &str) -> (String, bool) {
+    let mut branch = String::new();
+    let mut dirty = false;
+    for line in output.lines() {
+        match line.strip_prefix("# branch.head ") {
+            Some(head) => branch = head.to_owned(),
+            None => dirty |= !line.starts_with('#'),
+        }
+    }
+    (branch, dirty)
+}
+
 /// The uncommitted changes of the repository that contains `directory`.
 pub fn read(directory: &Path) -> Result<Changes, String> {
     let root = git(directory, &["rev-parse", "--show-toplevel"])
@@ -166,6 +185,15 @@ mod tests {
         assert!(files[0].1.ends_with("+b\n"));
         assert_eq!(files[1].0, "dir/y");
         assert_eq!(files[1].1, "diff --git a/dir/y b/dir/y\n+new\n");
+    }
+
+    #[test]
+    fn summary_has_branch_and_dirty_flag() {
+        let clean = "# branch.oid abc\n# branch.head main\n";
+        assert_eq!(super::parse_summary(clean), ("main".to_owned(), false));
+        let dirty = "# branch.head feature/x\n1 .M N... 100644 100644 100644 a b src/a.rs\n";
+        assert_eq!(super::parse_summary(dirty), ("feature/x".to_owned(), true));
+        assert_eq!(super::parse_summary("# branch.head (detached)\n? new.txt\n").1, true);
     }
 
     #[test]

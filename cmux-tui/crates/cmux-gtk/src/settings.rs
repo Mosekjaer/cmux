@@ -48,6 +48,9 @@ pub struct Settings {
     /// Shortcuts the user changed: action name to accelerator, empty for
     /// none. Actions that are not listed keep their default.
     pub shortcuts: BTreeMap<String, String>,
+    /// Ask which Claude Code account a new workspace uses, when there are
+    /// several profiles.
+    pub ask_claude_account: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +60,7 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::default(),
             shortcuts: BTreeMap::new(),
+            ask_claude_account: true,
         }
     }
 }
@@ -91,6 +95,7 @@ impl Settings {
                 .flatten()
                 .filter_map(|(action, accel)| Some((action.clone(), accel.as_str()?.to_owned())))
                 .collect(),
+            ask_claude_account: value["ask_claude_account"].as_bool().unwrap_or(true),
         }
     }
 
@@ -104,6 +109,7 @@ impl Settings {
             "font_size": self.font_size,
             "theme": self.theme.key(),
             "shortcuts": self.shortcuts,
+            "ask_claude_account": self.ask_claude_account,
         });
         std::fs::write(path, format!("{value:#}\n"))
     }

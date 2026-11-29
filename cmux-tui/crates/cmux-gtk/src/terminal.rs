@@ -438,8 +438,13 @@ impl TerminalView {
         });
     }
 
-    pub fn ended(&self, error: Option<String>) {
+    /// Marks the terminal as ended, unless the stream that ended is an older
+    /// one than the view's current attachment (a reconnect replaced it).
+    pub fn ended(&self, attachment: u64, error: Option<String>) {
         let mut state = self.state.borrow_mut();
+        if state.link.as_ref().is_none_or(|link| link.serial != attachment) {
+            return;
+        }
         state.link = None;
         state.ended = Some(error.unwrap_or_else(|| "terminalen er lukket".to_owned()));
         drop(state);
@@ -997,14 +1002,16 @@ fn draw(
     }
 
     if let Some(message) = &state.ended {
+        // A bar along the bottom edge, so it never covers the last output.
         cr.translate(-PADDING, -PADDING);
-        cr.set_source_rgba(state.bg.0, state.bg.1, state.bg.2, 0.8);
-        cr.rectangle(0.0, 0.0, f64::from(width), cell_height + 8.0);
+        let top = f64::from(height) - cell_height - 8.0;
+        cr.set_source_rgb(0.16, 0.12, 0.08);
+        cr.rectangle(0.0, top, f64::from(width), cell_height + 8.0);
         cr.fill()?;
         cr.set_source_rgb(0.95, 0.6, 0.3);
         layout.set_font_description(Some(&state.font));
         layout.set_text(message);
-        cr.move_to(6.0, 4.0);
+        cr.move_to(6.0, top + 4.0);
         pangocairo::functions::show_layout(cr, &layout);
     }
     Ok(())

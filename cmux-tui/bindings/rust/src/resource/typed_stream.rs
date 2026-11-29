@@ -223,7 +223,6 @@ pub struct JournalAuthority {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct JournalSubject {
     pub kind: String,
     pub id: String,
@@ -1439,9 +1438,12 @@ mod tests {
         }
     }
 
+    /// A frontend built against this SDK must keep working when a newer
+    /// session adds fields, and when a terminal record leaves `lifecycle`
+    /// out: one rejected record would end the whole event stream.
     #[test]
-    fn known_resource_upserts_reject_unknown_snapshot_siblings() {
-        let error = decode_resource_change(json!({
+    fn terminal_upserts_tolerate_new_and_missing_fields() {
+        let change = decode_resource_change(json!({
             "kind": "upsert",
             "sequence": 1,
             "resource": "terminal",
@@ -1450,15 +1452,19 @@ mod tests {
                 "id": TERMINAL,
                 "tab_id": "tab_00000000000000000000000000000002",
                 "tab_ids": ["tab_00000000000000000000000000000002"],
-                "title": "strict",
+                "title": "lenient",
                 "cols": 80,
                 "rows": 24,
                 "running": true,
-                "lifecycle": "running",
-                "future": "must use extra"
+                "future": "ignored"
             }
         }))
-        .unwrap_err();
-        assert!(matches!(error, Error::UnexpectedEnvelope(_)));
+        .unwrap();
+        let ResourceChange::Upsert { value: ResourceEntitySnapshot::Terminal(terminal), .. } =
+            change
+        else {
+            panic!("expected a terminal upsert");
+        };
+        assert_eq!(terminal.lifecycle, crate::TerminalLifecycle::Running);
     }
 }

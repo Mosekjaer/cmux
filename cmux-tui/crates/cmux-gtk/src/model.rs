@@ -121,6 +121,18 @@ impl Tree {
         screens.iter().find(|screen| screen.focused).or(screens.first()).copied()
     }
 
+    /// The number of panes in all screens of a workspace.
+    pub fn pane_count(&self, workspace_id: &str) -> usize {
+        self.panes
+            .values()
+            .filter(|pane| {
+                self.screens
+                    .get(pane.screen_id.as_str())
+                    .is_some_and(|screen| screen.workspace_id.as_str() == workspace_id)
+            })
+            .count()
+    }
+
     pub fn tabs_of_pane(&self, pane_id: &str) -> Vec<&TabSnapshot> {
         let mut tabs: Vec<_> =
             self.tabs.values().filter(|tab| tab.pane_id.as_str() == pane_id).collect();

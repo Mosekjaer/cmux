@@ -120,7 +120,6 @@ impl<'de> Deserialize<'de> for LayoutSplit {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             split_id: SplitId,
             direction: LayoutDirection,
@@ -158,7 +157,6 @@ impl<'de> Deserialize<'de> for LayoutStack {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             pane_ids: Vec<PaneId>,
             expanded_pane_id: PaneId,
@@ -191,7 +189,6 @@ impl<'de> Deserialize<'de> for LayoutColumn {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             column_id: SplitId,
             width: f64,
@@ -221,7 +218,6 @@ impl<'de> Deserialize<'de> for LayoutViewport {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             base_width: f64,
             columns: Vec<LayoutColumn>,
@@ -390,7 +386,6 @@ impl<'de> Deserialize<'de> for TabSnapshot {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             id: TabId,
             pane_id: PaneId,
@@ -484,7 +479,6 @@ impl<'de> Deserialize<'de> for TerminalSnapshot {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             id: TerminalId,
             #[serde(default, deserialize_with = "deserialize_present_nullable")]
@@ -499,7 +493,10 @@ impl<'de> Deserialize<'de> for TerminalSnapshot {
             #[serde(deserialize_with = "deserialize_positive_u16")]
             rows: u16,
             running: bool,
-            lifecycle: TerminalLifecycle,
+            // Some records leave the lifecycle out; it then follows from
+            // `running` and `exit`.
+            #[serde(default)]
+            lifecycle: Option<TerminalLifecycle>,
             #[serde(default, deserialize_with = "deserialize_optional_decimal")]
             stream_revision: Option<u64>,
             #[serde(default, deserialize_with = "deserialize_optional_non_null")]
@@ -509,15 +506,24 @@ impl<'de> Deserialize<'de> for TerminalSnapshot {
         }
 
         let wire = Wire::deserialize(deserializer)?;
-        if wire.running != matches!(wire.lifecycle, TerminalLifecycle::Running) {
-            return Err(serde::de::Error::custom(
-                "terminal running must be true exactly when lifecycle is running",
-            ));
-        }
-        if wire.exit.is_some() != matches!(wire.lifecycle, TerminalLifecycle::Exited) {
-            return Err(serde::de::Error::custom(
-                "terminal exit must be present exactly when lifecycle is exited",
-            ));
+        let lifecycle = wire.lifecycle.unwrap_or(if wire.running {
+            TerminalLifecycle::Running
+        } else if wire.exit.is_some() {
+            TerminalLifecycle::Exited
+        } else {
+            TerminalLifecycle::Launching
+        });
+        if wire.lifecycle.is_some() {
+            if wire.running != matches!(lifecycle, TerminalLifecycle::Running) {
+                return Err(serde::de::Error::custom(
+                    "terminal running must be true exactly when lifecycle is running",
+                ));
+            }
+            if wire.exit.is_some() != matches!(lifecycle, TerminalLifecycle::Exited) {
+                return Err(serde::de::Error::custom(
+                    "terminal exit must be present exactly when lifecycle is exited",
+                ));
+            }
         }
         let tab_ids = match (wire.tab_id, wire.tab_ids) {
             (_, Some(None)) => {
@@ -548,7 +554,7 @@ impl<'de> Deserialize<'de> for TerminalSnapshot {
             cols: wire.cols,
             rows: wire.rows,
             running: wire.running,
-            lifecycle: wire.lifecycle,
+            lifecycle,
             stream_revision: wire.stream_revision,
             exit: wire.exit,
             extra: wire.extra,
@@ -616,7 +622,6 @@ impl<'de> Deserialize<'de> for ClientTerminalSize {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             terminal_id: TerminalId,
             #[serde(deserialize_with = "deserialize_nullable_positive_u16")]
@@ -912,7 +917,6 @@ impl<'de> Deserialize<'de> for CreationResolution {
         D: Deserializer<'de>,
     {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(deserialize_with = "deserialize_bounded_nonempty_string")]
             correlation_key: String,
@@ -1581,7 +1585,6 @@ where
     D: Deserializer<'de>,
 {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Wire {
         #[serde(deserialize_with = "deserialize_positive_u16")]
         cols: u16,
@@ -1598,7 +1601,6 @@ where
     D: Deserializer<'de>,
 {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Wire {
         #[serde(deserialize_with = "deserialize_positive_u32")]
         width_px: u32,

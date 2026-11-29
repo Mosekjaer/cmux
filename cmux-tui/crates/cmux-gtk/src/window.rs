@@ -78,15 +78,16 @@ fn accel_label(accel: &str) -> String {
 }
 
 const CSS: &str = "
-.tm-tabs { padding: 2px 4px; }
-.tm-tab { padding: 2px 4px 2px 10px; min-height: 0; border-radius: 6px; font-size: 0.9em; }
+.tm-tabs { padding: 4px 6px; }
+.tm-tab { padding: 6px 6px 6px 12px; min-height: 22px; border-radius: 7px; }
 .tm-tab-item { border-radius: 6px; }
 .tm-tab-active { background: alpha(currentColor, 0.12); }
 .tm-tab-active .tm-tab { font-weight: 600; }
-.tm-tab-close { min-height: 18px; min-width: 18px; padding: 0; margin: 0 2px; opacity: 0.55; }
+.tm-tab-close { min-height: 24px; min-width: 24px; padding: 0; margin: 0 4px 0 2px; opacity: 0.55; }
 .tm-tab-close:hover { opacity: 1; }
 .tm-pane { border: 1px solid alpha(currentColor, 0.12); }
 .tm-ws-sub { font-size: 0.85em; opacity: 0.65; }
+.tm-ws-note { font-size: 0.85em; color: @warning_color; }
 .tm-chat-user { padding: 8px 12px; border-radius: 12px; background: alpha(@accent_bg_color, 0.25); }
 .tm-chat-assistant { padding: 2px 0; }
 .tm-chat-tool { font-family: monospace; font-size: 0.85em; opacity: 0.6; }
@@ -133,6 +134,13 @@ struct State {
     provider: BrowserProvider,
     browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    /// The account picked for the previous new workspace, offered again.
+    last_account: Option<String>,
+    /// Branch and "has uncommitted changes" per directory, read with git in
+    /// the background.
+    git: HashMap<String, (String, bool)>,
+    /// Workspaces this window has seen with at least one pane.
+    populated: HashSet<String>,
     /// The view of the session's sidebar plugin, when it has one.
     sidebar_plugin: Option<TerminalView>,
     remote: Option<Remote>,
@@ -165,6 +173,23 @@ pub struct Window {
 }
 
 /// Where a pane sits, as owned ids a command thread can use.
+/// What one workspace row in the sidebar shows.
+#[derive(Debug)]
+struct SidebarRow {
+    id: String,
+    name: String,
+    /// The first terminal's directory, shortened for display.
+    cwd: String,
+    unread: usize,
+    agent: Option<AgentState>,
+    account: String,
+    branch: String,
+    dirty: bool,
+    terminals: usize,
+    /// The newest unread notification's text.
+    note: String,
+}
+
 /// What a drag in progress carries. Drags never leave the window, so the
 /// payload stays here and the drop reads it back.
 #[derive(Clone)]
@@ -396,6 +421,9 @@ impl Window {
                 provider: browser_provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                last_account: None,
+                git: HashMap::new(),
+                populated: HashSet::new(),
                 sidebar_plugin: None,
                 remote,
                 dragged: None,
@@ -430,6 +458,7 @@ impl Window {
             glib::Propagation::Proceed
         });
         this.connect_sidebar();
+        this.watch_git();
         this.connect_notifications(app);
         this.refresh();
         this
@@ -467,6 +496,7 @@ impl Window {
                     }
                     self.attach_sidebar_plugin();
                 }
+                self.close_emptied_workspaces();
                 self.announce_notifications();
                 self.refresh();
             }
@@ -476,6 +506,7 @@ impl Window {
                     state.tree.apply(change);
                 }
                 drop(state);
+                self.close_emptied_workspaces();
                 self.announce_notifications();
                 self.refresh();
             }
@@ -492,7 +523,7 @@ impl Window {
                     view.apply(item);
                 }
             }
-            UiEvent::TerminalEnded { id, error } => {
+            UiEvent::TerminalEnded { id, attachment, error } => {
                 let state = self.state.borrow();
                 let connected = state.connected;
                 let view = state.terminals.get(&id).cloned();
@@ -500,7 +531,7 @@ impl Window {
                 // While disconnected every stream ends; the reconnect
                 // re-attaches them, so only a live session's end is final.
                 if let (Some(view), true) = (view, connected) {
-                    view.ended(error);
+                    view.ended(attachment, error);
                 }
             }
             UiEvent::Browser { id, item } => {
@@ -608,6 +639,8 @@ impl Window {
         add("focus-down", Box::new(|w| w.focus_direction(Direction::Down)));
         add("rename-workspace", Box::new(Window::rename_workspace));
         add("close-workspace", Box::new(Window::close_workspace));
+        add("fill-workspace", Box::new(Window::fill_workspace));
+        add("close-empty-workspace", Box::new(Window::close_empty_workspace));
         add("claude-account", Box::new(Window::choose_claude_account));
         for index in 1..=9usize {
             let name = format!("workspace-{index}");
@@ -621,6 +654,60 @@ impl Window {
         add("preferences", Box::new(Window::show_preferences));
         add("plugins", Box::new(Window::show_plugins));
         add("restart-engine", Box::new(Window::restart_engine));
+    }
+
+    /// Keeps the branch shown on each workspace row current. Git runs off the
+    /// main thread, once per directory, every few seconds.
+    fn watch_git(&self) {
+        let this = self.clone();
+        let tick = move || {
+            if !this.ui.window.is_visible() && this.state.borrow().backend.is_stopped() {
+                return glib::ControlFlow::Break;
+            }
+            let directories: Vec<String> = {
+                let state = this.state.borrow();
+                let mut found: Vec<String> = state
+                    .tree
+                    .terminals
+                    .values()
+                    .filter(|terminal| !terminal.tab_ids.is_empty())
+                    .filter_map(|terminal| terminal.cwd.clone())
+                    .collect();
+                found.sort();
+                found.dedup();
+                found
+            };
+            if directories.is_empty() {
+                return glib::ControlFlow::Continue;
+            }
+            let (results, results_rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let read: HashMap<String, (String, bool)> = directories
+                    .into_iter()
+                    .filter_map(|directory| {
+                        let summary = crate::gitdiff::summary(std::path::Path::new(&directory))?;
+                        Some((directory, summary))
+                    })
+                    .collect();
+                let _ = results.send_blocking(read);
+            });
+            let this = this.clone();
+            glib::spawn_future_local(async move {
+                let Ok(read) = results_rx.recv().await else { return };
+                let changed = {
+                    let mut state = this.state.borrow_mut();
+                    let changed = state.git != read;
+                    state.git = read;
+                    changed
+                };
+                if changed {
+                    this.refresh_sidebar();
+                }
+            });
+            glib::ControlFlow::Continue
+        };
+        tick();
+        glib::timeout_add_local(std::time::Duration::from_secs(4), tick);
     }
 
     fn connect_sidebar(&self) {
@@ -645,9 +732,106 @@ impl Window {
     // ---- actions -------------------------------------------------------
 
     fn new_workspace(&self) {
-        let mut state = self.state.borrow_mut();
-        state.follow_focus = true;
-        state.backend.run(|client| client.current_session().create_workspace(None).map(drop));
+        let this = self.clone();
+        self.ask_account(move |account| {
+            let (created, created_rx) = async_channel::bounded(1);
+            {
+                let mut state = this.state.borrow_mut();
+                state.follow_focus = true;
+                state.backend.run(move |client| {
+                    let workspace = client.current_session().create_workspace(None)?.resource;
+                    let _ = created.send_blocking(workspace.refresh()?.id);
+                    Ok(())
+                });
+            }
+            this.remember_account(created_rx, account);
+        });
+    }
+
+    /// Asks which Claude Code account a new workspace uses, when there is
+    /// more than one and the user has not settled on one, then runs `create`
+    /// with the choice (`None` leaves the default in charge).
+    fn ask_account(&self, create: impl Fn(Option<String>) + 'static) {
+        let profiles = accounts::profiles();
+        let (ask, default) = {
+            let state = self.state.borrow();
+            (state.settings.ask_claude_account, state.accounts.default.clone())
+        };
+        if !ask || profiles.len() < 2 {
+            create(None);
+            return;
+        }
+        let labels: Vec<String> = profiles
+            .iter()
+            .map(|profile| format!("{} ({})", profile.name, shorten_home(&profile.dir)))
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let choice = gtk::DropDown::from_strings(&labels);
+        let preselected = self
+            .state
+            .borrow()
+            .last_account
+            .clone()
+            .or(default)
+            .and_then(|dir| profiles.iter().position(|profile| profile.dir == dir))
+            .unwrap_or(0);
+        choice.set_selected(preselected as u32);
+        let always = gtk::CheckButton::builder().label("Brug altid denne, og spørg ikke igen").build();
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        fields.append(&choice);
+        fields.append(&always);
+        let dialog = adw::AlertDialog::builder()
+            .heading("Claude-konto til workspacet")
+            .body("Kontoen bruges, når claude startes i workspacets terminaler. Den kan ændres senere i menuen.")
+            .extra_child(&fields)
+            .close_response("cancel")
+            .default_response("create")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("create", "Opret")]);
+        dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response != "create" {
+                return;
+            }
+            let Some(dir) = profiles.get(choice.selected() as usize).map(|p| p.dir.clone()) else {
+                return;
+            };
+            {
+                let mut state = this.state.borrow_mut();
+                state.last_account = Some(dir.clone());
+                if always.is_active() {
+                    state.accounts.default = Some(dir.clone());
+                    state.settings.ask_claude_account = false;
+                    let saved = state.accounts.save().and(state.settings.save());
+                    drop(state);
+                    this.report_save(saved);
+                }
+            }
+            create(Some(dir));
+        });
+        dialog.present(Some(&self.ui.window));
+    }
+
+    /// Stores the account chosen for a workspace once the session reports
+    /// the workspace's id.
+    fn remember_account(
+        &self,
+        created: async_channel::Receiver<WorkspaceId>,
+        account: Option<String>,
+    ) {
+        let Some(account) = account else { return };
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let Ok(id) = created.recv().await else { return };
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                state.accounts.workspaces.insert(id.as_str().to_owned(), account);
+                state.accounts.save()
+            };
+            this.report_save(saved);
+            this.refresh_sidebar();
+        });
     }
 
     /// Changes the terminal font size by `step` points; zero resets it.
@@ -730,10 +914,15 @@ impl Window {
             .and_then(|name| name.to_str())
             .map_or_else(|| cwd.clone(), str::to_owned);
         let size = self.focused_size();
-        let mut state = self.state.borrow_mut();
-        state.follow_focus = true;
-        state.backend.run(move |client| {
+        let this = self.clone();
+        self.ask_account(move |account| {
+            let (created, created_rx) = async_channel::bounded(1);
+            let (name, cwd) = (name.clone(), cwd.clone());
+            let mut state = this.state.borrow_mut();
+            state.follow_focus = true;
+            state.backend.run(move |client| {
             let workspace = client.current_session().create_empty_workspace(Some(name))?.resource;
+            let _ = created.send_blocking(workspace.refresh()?.id);
             let screen = workspace.create_screen(CreateScreenOptions::default())?.resource;
             // A new screen comes with a pane and a shell in the engine's own
             // directory. The folder's shell replaces that one.
@@ -745,8 +934,16 @@ impl Window {
                         size,
                         ..TerminalCreateOptions::default()
                     })?;
+                    // Closing only the tab would leave its shell running unseen.
                     for tab in initial {
-                        tab.close()?;
+                        match tab.refresh()?.content_id {
+                            TabContentId::Terminal(id) => {
+                                client.current_session().terminal(id).close()?;
+                            }
+                            TabContentId::Browser(_) => {
+                                tab.close()?;
+                            }
+                        }
                     }
                 }
                 None => {
@@ -758,6 +955,9 @@ impl Window {
                 }
             }
             workspace.focus().map(drop)
+            });
+            drop(state);
+            this.remember_account(created_rx, account);
         });
     }
 
@@ -1075,13 +1275,14 @@ impl Window {
 
     fn close_tab(&self) {
         let Some(path) = self.current_pane() else { return };
-        let state = self.state.borrow();
-        let tabs = state.tree.tabs_of_pane(path.pane.as_str());
-        let Some(tab) = tabs.iter().find(|tab| tab.focused).or(tabs.first()).map(|tab| tab.id.clone())
-        else {
-            return;
+        let tab = {
+            let state = self.state.borrow();
+            let tabs = state.tree.tabs_of_pane(path.pane.as_str());
+            tabs.iter().find(|tab| tab.focused).or(tabs.first()).map(|tab| tab.id.clone())
         };
-        state.backend.run(move |client| path.handle(client).tab(tab).close().map(drop));
+        if let Some(tab) = tab {
+            self.close_tab_at(path, tab);
+        }
     }
 
     fn new_browser(&self) {
@@ -1098,11 +1299,97 @@ impl Window {
         });
     }
 
+    /// Closes a tab for good. For a terminal that ends the terminal: the
+    /// session would otherwise keep it running without any view.
     fn close_tab_at(&self, path: PanePath, tab: TabId) {
+        let state = self.state.borrow();
+        let content = state.tree.tabs.get(tab.as_str()).map(|tab| tab.content_id.clone());
+        state.backend.run(move |client| match content {
+            Some(TabContentId::Terminal(id)) => {
+                client.current_session().terminal(id).close().map(drop)
+            }
+            _ => path.handle(client).tab(tab).close().map(drop),
+        });
+    }
+
+    /// Closes the workspaces whose last pane just went away (the last tab
+    /// was closed, or its shell exited). An empty workspace is of no use.
+    fn close_emptied_workspaces(&self) {
+        let mut state = self.state.borrow_mut();
+        let mut emptied = Vec::new();
+        let ids: Vec<(String, WorkspaceId)> = state
+            .tree
+            .workspaces
+            .values()
+            .map(|workspace| (workspace.id.as_str().to_owned(), workspace.id.clone()))
+            .collect();
+        for (key, id) in ids {
+            if state.tree.pane_count(&key) > 0 {
+                state.populated.insert(key);
+            } else if state.populated.remove(&key) {
+                emptied.push(id);
+            }
+        }
+        for id in emptied {
+            state.backend.run(move |client| {
+                // Another window may have closed it first.
+                let _ = client.current_session().workspace(id).close();
+                Ok(())
+            });
+        }
+    }
+
+    /// Gives the selected, empty workspace a terminal.
+    fn fill_workspace(&self) {
+        let Some((id, _)) = self.selected_workspace() else { return };
+        let screen = {
+            let state = self.state.borrow();
+            state.tree.screen_of(id.as_str()).map(|screen| screen.id.clone())
+        };
+        let size = self.focused_size();
+        self.state.borrow().backend.run(move |client| {
+            let workspace = client.current_session().workspace(id);
+            match screen {
+                Some(screen) => workspace
+                    .screen(screen)
+                    .create_pane(CreatePaneOptions { cwd: None, size, correlation_key: None })
+                    .map(drop),
+                None => workspace.create_screen(CreateScreenOptions::default()).map(drop),
+            }
+        });
+    }
+
+    /// Closes the selected workspace without asking; it has nothing in it.
+    fn close_empty_workspace(&self) {
+        let Some((id, _)) = self.selected_workspace() else { return };
         self.state
             .borrow()
             .backend
-            .run(move |client| path.handle(client).tab(tab).close().map(drop));
+            .run(move |client| client.current_session().workspace(id).close().map(drop));
+    }
+
+    fn empty_workspace_page(&self) -> gtk::Widget {
+        let fill = gtk::Button::builder()
+            .label("Ny terminal")
+            .css_classes(["suggested-action", "pill"])
+            .action_name("win.fill-workspace")
+            .build();
+        let close = gtk::Button::builder()
+            .label("Luk workspace")
+            .css_classes(["pill"])
+            .action_name("win.close-empty-workspace")
+            .build();
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        buttons.set_halign(gtk::Align::Center);
+        buttons.append(&fill);
+        buttons.append(&close);
+        adw::StatusPage::builder()
+            .icon_name("utilities-terminal-symbolic")
+            .title("Workspacet er tomt")
+            .description("Der er ingen terminaler eller browser-faner i det.")
+            .child(&buttons)
+            .build()
+            .upcast()
     }
 
     fn rename_tab(&self, path: PanePath, tab: TabId, current: &str) {
@@ -1558,40 +1845,67 @@ impl Window {
         let mut state = self.state.borrow_mut();
         let tree = &state.tree;
         let accounts = &state.accounts;
-        let rows: Vec<(String, String, String, usize, Option<AgentState>, String)> = tree
+        let rows: Vec<SidebarRow> = tree
             .workspaces_sorted()
             .into_iter()
             .map(|workspace| {
                 let id = workspace.id.as_str().to_owned();
-                let mut cwd = String::new();
+                let mut directory = String::new();
                 let mut unread = 0;
                 let mut agent = None;
+                let mut terminals = 0;
+                let mut note: Option<(u64, String)> = None;
                 for screen in tree.screens.values().filter(|s| s.workspace_id.as_str() == id) {
                     for pane in tree.panes.values().filter(|p| p.screen_id == screen.id) {
                         for tab in tree.tabs_of_pane(pane.id.as_str()) {
-                            if let TabContentId::Terminal(terminal) = &tab.content_id {
-                                unread += tree.unread_for_terminal(terminal.as_str());
-                                agent = strongest(agent, agent_state(tree, terminal.as_str()));
-                                if cwd.is_empty()
-                                    && let Some(terminal) = tree.terminals.get(terminal.as_str())
-                                {
-                                    cwd = terminal.cwd.clone().unwrap_or_default();
+                            let TabContentId::Terminal(terminal) = &tab.content_id else { continue };
+                            terminals += 1;
+                            unread += tree.unread_for_terminal(terminal.as_str());
+                            agent = strongest(agent, agent_state(tree, terminal.as_str()));
+                            if directory.is_empty()
+                                && let Some(terminal) = tree.terminals.get(terminal.as_str())
+                            {
+                                directory = terminal.cwd.clone().unwrap_or_default();
+                            }
+                            // The newest unread notification is the row's last line.
+                            for unread_note in tree.notifications.values().filter(|n| {
+                                is_unread(n)
+                                    && n.terminal_id.as_ref().is_some_and(|t| t == terminal)
+                            }) {
+                                if note.as_ref().is_none_or(|(at, _)| unread_note.created_at_ms > *at) {
+                                    let text = if unread_note.body.trim().is_empty() {
+                                        unread_note.title.clone()
+                                    } else {
+                                        format!("{}: {}", unread_note.title, unread_note.body.trim())
+                                    };
+                                    note = Some((unread_note.created_at_ms, text));
                                 }
                             }
                         }
                     }
                 }
-                let account = accounts.effective(&id).map(accounts::profile_name).unwrap_or_default();
-                (id, workspace.name.clone(), shorten_home(&cwd), unread, agent, account)
+                let (branch, dirty) = state.git.get(&directory).cloned().unwrap_or_default();
+                SidebarRow {
+                    id: id.clone(),
+                    name: workspace.name.clone(),
+                    cwd: shorten_home(&directory),
+                    unread,
+                    agent,
+                    account: accounts.effective(&id).map(accounts::profile_name).unwrap_or_default(),
+                    branch,
+                    dirty,
+                    terminals,
+                    note: note.map(|(_, text)| text).unwrap_or_default(),
+                }
             })
             .collect();
-        let total_unread: usize = rows.iter().map(|row| row.3).sum();
+        let total_unread: usize = rows.iter().map(|row| row.unread).sum();
         let signature = format!("{rows:?}|{:?}", state.selected);
         let selected = state.selected.clone();
         let title = selected
             .as_ref()
-            .and_then(|id| rows.iter().find(|row| &row.0 == id))
-            .map(|row| (row.1.clone(), row.2.clone()));
+            .and_then(|id| rows.iter().find(|row| &row.id == id))
+            .map(|row| (row.name.clone(), row.cwd.clone()));
         let changed = signature != state.sidebar_signature;
         state.sidebar_signature = signature;
         drop(state);
@@ -1612,7 +1926,9 @@ impl Window {
             return;
         }
         self.ui.sidebar.remove_all();
-        for (position, (id, name, cwd, unread, agent, account)) in rows.into_iter().enumerate() {
+        for (position, row) in rows.into_iter().enumerate() {
+            let SidebarRow { id, name, cwd, unread, agent, account, branch, dirty, terminals, note, .. } =
+                row;
             let name_label = gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).build();
             name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1635,10 +1951,40 @@ impl Window {
             body.set_margin_top(4);
             body.set_margin_bottom(4);
             body.append(&top);
+            // Branch, uncommitted changes and the number of terminals.
+            let mut facts = Vec::new();
+            if !branch.is_empty() {
+                facts.push(format!("\u{2387} {branch}{}", if dirty { "*" } else { "" }));
+            }
+            if terminals > 1 {
+                facts.push(format!("{terminals} terminaler"));
+            }
+            if !facts.is_empty() {
+                let line = gtk::Label::builder()
+                    .label(facts.join(" \u{b7} "))
+                    .xalign(0.0)
+                    .css_classes(["tm-ws-sub"])
+                    .build();
+                line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                if dirty {
+                    line.set_tooltip_text(Some("Stjernen betyder ændringer, der ikke er committet"));
+                }
+                body.append(&line);
+            }
             if !cwd.is_empty() {
                 let sub = gtk::Label::builder().label(&cwd).xalign(0.0).css_classes(["tm-ws-sub"]).build();
                 sub.set_ellipsize(gtk::pango::EllipsizeMode::Start);
                 body.append(&sub);
+            }
+            if !note.is_empty() {
+                let line = gtk::Label::builder()
+                    .label(&note)
+                    .xalign(0.0)
+                    .css_classes(["tm-ws-note"])
+                    .build();
+                line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                line.set_tooltip_text(Some(&note));
+                body.append(&line);
             }
             match agent {
                 Some(AgentState::Blocked) => body.append(
@@ -1680,12 +2026,27 @@ impl Window {
             }
             return;
         }
-        let Some(screen) = state.selected.as_deref().and_then(|id| state.tree.screen_of(id)) else {
-            let changed = state.content_signature != "empty";
+        let selected = state.selected.as_deref().filter(|id| state.tree.workspaces.contains_key(*id));
+        let screen = selected
+            .and_then(|id| state.tree.screen_of(id))
+            .filter(|screen| state.tree.panes.values().any(|pane| pane.screen_id == screen.id));
+        let Some(screen) = screen else {
+            // No workspace at all, or one without anything in it.
+            let signature = match selected {
+                Some(id) => format!("empty-workspace|{id}"),
+                None => "empty".to_owned(),
+            };
+            let page_for_workspace = selected.is_some();
+            let changed = state.content_signature != signature;
             drop(state);
             if changed {
-                self.state.borrow_mut().content_signature = "empty".to_owned();
-                self.ui.content.set_child(Some(&self.empty_page()));
+                self.state.borrow_mut().content_signature = signature;
+                let page = if page_for_workspace {
+                    self.empty_workspace_page()
+                } else {
+                    self.empty_page()
+                };
+                self.ui.content.set_child(Some(&page));
             }
             return;
         };

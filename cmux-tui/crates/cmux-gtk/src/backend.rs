@@ -27,7 +27,9 @@ pub enum UiEvent {
     Delta(Vec<ResourceChange>),
     Disconnected(String),
     Terminal { id: String, item: TerminalAttachmentItem },
-    TerminalEnded { id: String, error: Option<String> },
+    /// `attachment` tells the stream that ended apart from a newer one of
+    /// the same terminal.
+    TerminalEnded { id: String, attachment: u64, error: Option<String> },
     Browser { id: String, item: BrowserAttachmentItem },
     BrowserEnded { id: String, error: Option<String> },
     Sidebar(SidebarViewItem),
@@ -53,6 +55,13 @@ pub struct Backend {
 /// Sends viewer sizes to the thread that owns a terminal's render stream.
 pub struct TerminalLink {
     sizes: mpsc::Sender<Size>,
+    /// Identifies this attachment among all of the process.
+    pub serial: u64,
+}
+
+fn next_serial() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl TerminalLink {
@@ -113,7 +122,7 @@ impl Backend {
         }
     }
 
-    fn is_stopped(&self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
 
@@ -207,17 +216,19 @@ impl Backend {
         let (sizes, sizes_rx) = mpsc::channel::<Size>();
         let backend = self.clone();
         let key = id.as_str().to_owned();
+        let serial = next_serial();
         thread::Builder::new()
             .name("limux-terminal".into())
             .spawn(move || {
                 let error = backend.stream_terminal(id, size, &sizes_rx).err();
                 backend.emit(UiEvent::TerminalEnded {
                     id: key,
+                    attachment: serial,
                     error: error.map(|error| error.to_string()),
                 });
             })
             .expect("spawn terminal thread");
-        TerminalLink { sizes }
+        TerminalLink { sizes, serial }
     }
 
     fn stream_terminal(
@@ -274,7 +285,7 @@ impl Backend {
                 backend.emit(UiEvent::SidebarEnded(error.map(|error| error.to_string())));
             })
             .expect("spawn sidebar thread");
-        TerminalLink { sizes }
+        TerminalLink { sizes, serial: next_serial() }
     }
 
     fn stream_sidebar(&self, size: Size, sizes: &mpsc::Receiver<Size>) -> cmux::Result<()> {

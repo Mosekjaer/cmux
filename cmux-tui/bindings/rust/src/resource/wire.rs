@@ -752,7 +752,6 @@ pub(crate) fn list<T: DeserializeOwned>(
 
 pub(crate) fn terminal_history(value: &Value) -> Result<TerminalHistoryResult> {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Wire {
         start: Value,
         #[serde(default)]

@@ -85,6 +85,24 @@ impl Window {
         font_row.add_suffix(&font_button);
         terminal_group.add(&font_row);
         page.add(&terminal_group);
+
+        let claude_group = adw::PreferencesGroup::builder().title("Claude Code").build();
+        let ask_row = adw::SwitchRow::builder()
+            .title("Spørg om konto ved nyt workspace")
+            .subtitle("Når der er flere profiler (~/.claude, ~/.claude-…)")
+            .active(self.state.borrow().settings.ask_claude_account)
+            .build();
+        let this = self.clone();
+        ask_row.connect_active_notify(move |row| {
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                state.settings.ask_claude_account = row.is_active();
+                state.settings.save()
+            };
+            this.report_save(saved);
+        });
+        claude_group.add(&ask_row);
+        page.add(&claude_group);
         page
     }
 
