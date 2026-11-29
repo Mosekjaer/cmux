@@ -1,0 +1,95 @@
+//! User settings, kept as a small JSON file under the config directory.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+pub const DEFAULT_FONT_FAMILY: &str = "monospace";
+pub const DEFAULT_FONT_SIZE: f64 = 11.0;
+const MIN_FONT_SIZE: f64 = 6.0;
+const MAX_FONT_SIZE: f64 = 40.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub font_family: String,
+    pub font_size: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { font_family: DEFAULT_FONT_FAMILY.to_owned(), font_size: DEFAULT_FONT_SIZE }
+    }
+}
+
+impl Settings {
+    /// Reads the settings file. A missing or unreadable file gives defaults,
+    /// and so does each missing or out-of-range value.
+    pub fn load() -> Self {
+        std::fs::read_to_string(path()).map(|text| Self::parse(&text)).unwrap_or_default()
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        let defaults = Self::default();
+        Self {
+            font_family: value["font_family"]
+                .as_str()
+                .map(str::trim)
+                .filter(|family| !family.is_empty())
+                .map_or(defaults.font_family, str::to_owned),
+            font_size: value["font_size"]
+                .as_f64()
+                .filter(|size| (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(size))
+                .unwrap_or(defaults.font_size),
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let value = json!({"font_family": self.font_family, "font_size": self.font_size});
+        std::fs::write(path, format!("{value:#}\n"))
+    }
+
+    /// The Pango description of the terminal font.
+    pub fn font(&self) -> String {
+        format!("{} {}", self.font_family, self.font_size)
+    }
+
+    /// Changes the size by `step` points, within the allowed range.
+    pub fn zoom(&mut self, step: f64) {
+        self.font_size = (self.font_size + step).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    }
+}
+
+fn path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("tallymux").join("settings.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_invalid_values_fall_back_to_defaults() {
+        assert_eq!(Settings::parse(""), Settings::default());
+        assert_eq!(Settings::parse("{\"font_size\": 400, \"font_family\": \"  \"}"), Settings::default());
+        let custom = Settings::parse("{\"font_size\": 13.5, \"font_family\": \"JetBrains Mono\"}");
+        assert_eq!(custom.font(), "JetBrains Mono 13.5");
+    }
+
+    #[test]
+    fn zoom_stays_within_range() {
+        let mut settings = Settings::default();
+        settings.zoom(-100.0);
+        assert_eq!(settings.font_size, MIN_FONT_SIZE);
+        settings.zoom(1000.0);
+        assert_eq!(settings.font_size, MAX_FONT_SIZE);
+    }
+}

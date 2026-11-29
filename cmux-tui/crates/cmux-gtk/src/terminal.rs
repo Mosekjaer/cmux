@@ -24,7 +24,6 @@ type Rgb = (f64, f64, f64);
 
 const DEFAULT_FG: Rgb = (0.85, 0.85, 0.85);
 const DEFAULT_BG: Rgb = (0.075, 0.08, 0.085);
-const FONT: &str = "monospace 11";
 /// Space between the widget edge and the cell grid, in pixels.
 const PADDING: f64 = 4.0;
 
@@ -53,7 +52,7 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(backend: &Backend, id: TerminalId, on_focus: Rc<dyn Fn(&str)>) -> Self {
+    pub fn new(backend: &Backend, id: TerminalId, font: &str, on_focus: Rc<dyn Fn(&str)>) -> Self {
         let area = gtk::DrawingArea::builder()
             .hexpand(true)
             .vexpand(true)
@@ -62,7 +61,7 @@ impl TerminalView {
             .build();
         area.add_css_class("tm-terminal");
 
-        let font = pango::FontDescription::from_string(FONT);
+        let font = pango::FontDescription::from_string(font);
         let (cell_width, cell_height) = measure_cell(&area, &font);
         let state = Rc::new(RefCell::new(State {
             id,
@@ -120,6 +119,20 @@ impl TerminalView {
             TerminalAttachmentItem::Scroll { .. } | TerminalAttachmentItem::Unknown { .. } => {}
         }
         drop(state);
+        self.area.queue_draw();
+    }
+
+    /// Switches the font and asks the session for the grid that now fits.
+    pub fn set_font(&self, font: &str) {
+        let font = pango::FontDescription::from_string(font);
+        let (cell_width, cell_height) = measure_cell(&self.area, &font);
+        let mut state = self.state.borrow_mut();
+        state.font = font;
+        state.cell_width = cell_width;
+        state.cell_height = cell_height;
+        state.selection = None;
+        drop(state);
+        self.allocate(self.area.width(), self.area.height());
         self.area.queue_draw();
     }
 

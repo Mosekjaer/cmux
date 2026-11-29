@@ -9,6 +9,7 @@ mod browser_provider;
 mod keys;
 mod model;
 mod palette;
+mod settings;
 mod terminal;
 mod window;
 

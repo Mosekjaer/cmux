@@ -19,12 +19,17 @@ use crate::backend::{Backend, UiEvent};
 use crate::browser::BrowserView;
 use crate::browser_provider::{BrowserProvider, BrowserTabs};
 use crate::model::{CLIENT_ID, Tree, is_unread};
+use crate::settings::Settings;
 use crate::terminal::TerminalView;
 
 const CSS: &str = "
 .tm-tabs { padding: 2px 4px; }
-.tm-tab { padding: 2px 10px; min-height: 0; border-radius: 6px; font-size: 0.9em; }
-.tm-tab-active { background: alpha(currentColor, 0.12); font-weight: 600; }
+.tm-tab { padding: 2px 4px 2px 10px; min-height: 0; border-radius: 6px; font-size: 0.9em; }
+.tm-tab-item { border-radius: 6px; }
+.tm-tab-active { background: alpha(currentColor, 0.12); }
+.tm-tab-active .tm-tab { font-weight: 600; }
+.tm-tab-close { min-height: 18px; min-width: 18px; padding: 0; margin: 0 2px; opacity: 0.55; }
+.tm-tab-close:hover { opacity: 1; }
 .tm-pane { border: 1px solid alpha(currentColor, 0.12); }
 .tm-ws-sub { font-size: 0.85em; opacity: 0.65; }
 .tm-unread { color: @warning_color; font-weight: 700; }
@@ -50,6 +55,7 @@ struct Ui {
 
 struct State {
     backend: Backend,
+    settings: Settings,
     tree: Tree,
     connected: bool,
     error: Option<String>,
@@ -250,6 +256,7 @@ impl Window {
             ui: Rc::new(Ui { window, toasts, split, sidebar, content, title, unread, bell, notes }),
             state: Rc::new(RefCell::new(State {
                 backend,
+                settings: Settings::load(),
                 tree: Tree::default(),
                 connected: false,
                 error: None,
@@ -382,6 +389,11 @@ impl Window {
         add("new-browser", "<Ctrl><Shift>l", Box::new(Window::new_browser));
         add("command-palette", "<Ctrl><Shift>p", Box::new(Window::command_palette));
         add("open-folder", "<Ctrl><Shift>o", Box::new(Window::choose_folder));
+        add("zoom-in", "<Ctrl>plus", Box::new(|w| w.zoom(1.0)));
+        add("zoom-out", "<Ctrl>minus", Box::new(|w| w.zoom(-1.0)));
+        add("zoom-reset", "<Ctrl>0", Box::new(|w| w.zoom(0.0)));
+        app.set_accels_for_action("win.zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"]);
+        app.set_accels_for_action("win.zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"]);
         add("show-notifications", "<Ctrl><Shift>i", Box::new(|w| w.ui.bell.popup()));
         add("jump-unread", "<Ctrl><Shift>j", Box::new(Window::jump_unread));
         add("mark-all-read", "", Box::new(Window::mark_all_read));
@@ -431,6 +443,26 @@ impl Window {
         let mut state = self.state.borrow_mut();
         state.follow_focus = true;
         state.backend.run(|client| client.current_session().create_workspace(None).map(drop));
+    }
+
+    /// Changes the terminal font size by `step` points; zero resets it.
+    fn zoom(&self, step: f64) {
+        let mut state = self.state.borrow_mut();
+        if step == 0.0 {
+            state.settings.font_size = crate::settings::DEFAULT_FONT_SIZE;
+        } else {
+            state.settings.zoom(step);
+        }
+        let font = state.settings.font();
+        let saved = state.settings.save();
+        let views: Vec<TerminalView> = state.terminals.values().cloned().collect();
+        drop(state);
+        for view in views {
+            view.set_font(&font);
+        }
+        if let Err(error) = saved {
+            self.ui.toasts.add_toast(adw::Toast::new(&format!("Kunne ikke gemme indstillinger: {error}")));
+        }
     }
 
     fn choose_folder(&self) {
@@ -671,6 +703,43 @@ impl Window {
         });
     }
 
+    fn close_tab_at(&self, path: PanePath, tab: TabId) {
+        self.state
+            .borrow()
+            .backend
+            .run(move |client| path.handle(client).tab(tab).close().map(drop));
+    }
+
+    fn rename_tab(&self, path: PanePath, tab: TabId, current: &str) {
+        let entry = gtk::Entry::builder()
+            .text(current)
+            .placeholder_text("Tomt navn viser terminalens titel")
+            .activates_default(true)
+            .build();
+        let dialog = adw::AlertDialog::builder()
+            .heading("Omdøb fane")
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("rename")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("rename", "Omdøb")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        let backend = self.state.borrow().backend.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response != "rename" {
+                return;
+            }
+            let name = entry.text().trim().to_owned();
+            let (path, tab) = (path.clone(), tab.clone());
+            backend.run(move |client| {
+                let tab = path.handle(client).tab(tab);
+                // An empty name clears it, so the terminal's title shows again.
+                if name.is_empty() { tab.clear_name().map(drop) } else { tab.rename(name).map(drop) }
+            });
+        });
+        dialog.present(Some(&self.ui.window));
+    }
+
     fn focus_tab(&self, path: PanePath, tab: TabId) {
         self.state
             .borrow()
@@ -725,6 +794,9 @@ impl Window {
             ("Gå til nyeste ulæste", "jump-unread", "Ctrl+Shift+J"),
             ("Markér alle notifikationer læst", "mark-all-read", ""),
             ("Vis eller skjul sidebar", "toggle-sidebar", "Ctrl+Shift+B"),
+            ("Større skrift", "zoom-in", "Ctrl++"),
+            ("Mindre skrift", "zoom-out", "Ctrl+-"),
+            ("Nulstil skriftstørrelse", "zoom-reset", "Ctrl+0"),
             ("Genstart motoren", "restart-engine", ""),
         ];
         let mut entries: Vec<crate::palette::Entry> = COMMANDS
@@ -1377,17 +1449,50 @@ impl Window {
         });
         for tab in &tabs {
             let is_active = Some(&tab.id) == active.as_ref();
+            let label = tab_label(tree, tab);
             let button = gtk::Button::builder()
-                .label(tab_label(tree, tab))
+                .label(&label)
                 .css_classes(["flat", "tm-tab"])
+                .tooltip_text("Dobbeltklik for at omdøbe · midterklik lukker")
                 .build();
+            let close = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .css_classes(["flat", "circular", "tm-tab-close"])
+                .tooltip_text("Luk fane")
+                .valign(gtk::Align::Center)
+                .build();
+            let item = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            item.add_css_class("tm-tab-item");
             if is_active {
-                button.add_css_class("tm-tab-active");
+                item.add_css_class("tm-tab-active");
             }
+            item.append(&button);
+            item.append(&close);
             let this = self.clone();
             let target = (path.clone(), tab.id.clone());
             button.connect_clicked(move |_| this.focus_tab(target.0.clone(), target.1.clone()));
-            strip.append(&button);
+            let this = self.clone();
+            let target = (path.clone(), tab.id.clone());
+            close.connect_clicked(move |_| this.close_tab_at(target.0.clone(), target.1.clone()));
+            let middle = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_MIDDLE).build();
+            let this = self.clone();
+            let target = (path.clone(), tab.id.clone());
+            middle.connect_released(move |_, _, _, _| {
+                this.close_tab_at(target.0.clone(), target.1.clone());
+            });
+            item.add_controller(middle);
+            let double = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_PRIMARY).build();
+            double.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let this = self.clone();
+            let target = (path.clone(), tab.id.clone(), tab.name.clone().unwrap_or_default());
+            double.connect_pressed(move |gesture, presses, _, _| {
+                if presses == 2 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    this.rename_tab(target.0.clone(), target.1.clone(), &target.2);
+                }
+            });
+            button.add_controller(double);
+            strip.append(&item);
             if is_active {
                 match &tab.content_id {
                     TabContentId::Terminal(id) => pending_terminal = Some(id.clone()),
@@ -1506,8 +1611,11 @@ impl Window {
         }
         let this = self.clone();
         let on_focus: Rc<dyn Fn(&str)> = Rc::new(move |terminal: &str| this.terminal_focused(terminal));
-        let backend = self.state.borrow().backend.clone();
-        let view = TerminalView::new(&backend, id.clone(), on_focus);
+        let (backend, font) = {
+            let state = self.state.borrow();
+            (state.backend.clone(), state.settings.font())
+        };
+        let view = TerminalView::new(&backend, id.clone(), &font, on_focus);
         self.state.borrow_mut().terminals.insert(key, view.clone());
         view
     }
