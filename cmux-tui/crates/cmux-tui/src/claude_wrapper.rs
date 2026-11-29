@@ -63,6 +63,10 @@ pub(crate) fn run(args: &[OsString]) -> i32 {
     };
     let mut command = Command::new(&claude);
     command.env("PATH", path_without_shims(&path, shim_dir.as_deref()));
+    // The workspace's Claude account, when a frontend assigned one.
+    if let Some(profile) = crate::claude_account::config_dir(current_executable().ok().as_deref()) {
+        command.env("CLAUDE_CONFIG_DIR", profile);
+    }
     let mut launch_args = args.to_vec();
     if std::env::var_os(HOOKS_DISABLED_ENV).is_some_and(|value| value == "1") {
         drop_cmux_plugin(&mut command);
