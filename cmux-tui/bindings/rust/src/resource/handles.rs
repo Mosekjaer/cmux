@@ -2309,6 +2309,52 @@ impl Session {
         mutation_snapshot(value, "notification")
     }
 
+    /// Marks notifications read for one client install. `client_id` is that
+    /// install's durable identity (ASCII graphic bytes, at most 128).
+    pub fn ack_notifications(
+        &self,
+        client_id: impl Into<String>,
+        notifications: &[NotificationId],
+    ) -> Result<MutationReceipt> {
+        if notifications.is_empty() || notifications.len() > 256 {
+            return Err(Error::InvalidArgument(
+                "between 1 and 256 notifications can be acknowledged at once".to_string(),
+            ));
+        }
+        let ids = notifications.iter().map(|id| Value::String(id.as_str().to_owned())).collect();
+        let value = self.client.mutate(
+            ops::NOTIFICATION_ACK,
+            self.params()
+                .string("client_id", client_id)
+                .value("notifications", Value::Array(ids)),
+            MutationOptions::unique()?,
+        )?;
+        let meta = wire::mutation_meta(&value)?;
+        Ok(MutationResult {
+            value: (),
+            generation: meta.generation,
+            revision: meta.revision,
+            replayed: meta.replayed,
+        })
+    }
+
+    /// Removes one terminal's retained notifications, or every notification
+    /// of the session when `terminal` is `None`.
+    pub fn clear_notifications(&self, terminal: Option<&TerminalId>) -> Result<MutationReceipt> {
+        let value = self.client.mutate(
+            ops::NOTIFICATION_CLEAR,
+            self.params().optional_id(field::TERMINAL_ID, terminal),
+            MutationOptions::unique()?,
+        )?;
+        let meta = wire::mutation_meta(&value)?;
+        Ok(MutationResult {
+            value: (),
+            generation: meta.generation,
+            revision: meta.revision,
+            replayed: meta.replayed,
+        })
+    }
+
     pub fn agent(&self, selector: impl Into<Selector<AgentId>>) -> Agent {
         Agent { session: self.clone(), selector: selector.into() }
     }

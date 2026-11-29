@@ -6,9 +6,10 @@ Wayland lets no client inject input, so UI tests run Tallymux on Xvfb
 
 Usage: xdo.py <step>...   with DISPLAY set. Steps:
   move:X,Y  click[:BUTTON]  down[:BUTTON]  up[:BUTTON]  key:CHORD  type:TEXT  sleep:SECONDS
+  sh:COMMAND  runs a shell command; $CMUX is the engine CLI bound to the test session
 A chord is keysym names joined with '+', e.g. ctrl+shift+d or Return.
 """
-import ctypes, sys, time
+import ctypes, subprocess, sys, time
 
 x11 = ctypes.CDLL("libX11.so.6")
 xtst = ctypes.CDLL("libXtst.so.6")
@@ -65,6 +66,8 @@ for step in sys.argv[1:]:
         for ch in arg:
             name = PUNCT.get(ch, ch)
             press((["shift"] if ch in SHIFTED else []) + [name.lower() if ch.isalpha() else name])
+    elif op == "sh":
+        subprocess.run(arg, shell=True, check=False)
     elif op == "sleep":
         time.sleep(float(arg))
     else:

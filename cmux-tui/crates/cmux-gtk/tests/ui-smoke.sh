@@ -27,6 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+export CMUX="$engine --session $session"
 xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
   GDK_BACKEND=x11 GSK_RENDERER=cairo TALLYMUX_SESSION="$1" TALLYMUX_SNAPSHOT="$2,$3" \
     "$4/target/debug/tallymux" &

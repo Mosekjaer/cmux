@@ -5,18 +5,18 @@
 //! terminal output never disturbs focus or divider positions.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
+    AgentState, Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
     SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
 
 use crate::backend::{Backend, UiEvent};
-use crate::model::Tree;
+use crate::model::{CLIENT_ID, Tree, is_unread};
 use crate::terminal::TerminalView;
 
 const CSS: &str = "
@@ -26,6 +26,11 @@ const CSS: &str = "
 .tm-pane { border: 1px solid alpha(currentColor, 0.12); }
 .tm-ws-sub { font-size: 0.85em; opacity: 0.65; }
 .tm-unread { color: @warning_color; font-weight: 700; }
+.tm-pane-unread { border: 2px solid @accent_color; }
+.tm-agent-blocked { color: @warning_color; font-size: 0.85em; font-weight: 600; }
+.tm-agent-working { font-size: 0.85em; opacity: 0.75; }
+.tm-note-title { font-weight: 600; }
+.tm-note-meta { font-size: 0.85em; opacity: 0.65; }
 ";
 
 struct Ui {
@@ -36,6 +41,8 @@ struct Ui {
     content: adw::Bin,
     title: adw::WindowTitle,
     unread: gtk::Label,
+    bell: gtk::MenuButton,
+    notes: gtk::ListBox,
 }
 
 struct State {
@@ -55,6 +62,12 @@ struct State {
     /// change means the session moved focus (a split, a focus command), and
     /// keyboard focus follows it.
     active_pane: Option<String>,
+    /// Terminals currently on screen; a notification for one of them needs
+    /// no desktop banner while the window is active.
+    visible_terminals: Vec<String>,
+    /// Notification ids already announced. `None` until the first snapshot,
+    /// so what was retained before startup is never announced again.
+    announced: Option<HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -149,7 +162,54 @@ impl Window {
             .build();
         header.pack_end(&menu_button);
         let unread = gtk::Label::builder().css_classes(["tm-unread"]).visible(false).build();
-        header.pack_end(&unread);
+        let bell_content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bell_content.append(&gtk::Image::from_icon_name("preferences-system-notifications-symbolic"));
+        bell_content.append(&unread);
+        let notes = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let notes_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(420)
+            .min_content_width(380)
+            .child(&notes)
+            .build();
+        let notes_title = gtk::Label::builder()
+            .label("Notifikationer")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["title-4"])
+            .build();
+        let mark_read = gtk::Button::builder()
+            .label("Markér alle læst")
+            .css_classes(["flat"])
+            .action_name("win.mark-all-read")
+            .build();
+        let notes_head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        notes_head.append(&notes_title);
+        notes_head.append(&mark_read);
+        let jump = gtk::Button::builder()
+            .label("Gå til nyeste ulæste")
+            .css_classes(["suggested-action"])
+            .action_name("win.jump-unread")
+            .build();
+        let notes_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        notes_box.set_margin_top(10);
+        notes_box.set_margin_bottom(10);
+        notes_box.set_margin_start(10);
+        notes_box.set_margin_end(10);
+        notes_box.append(&notes_head);
+        notes_box.append(&notes_scroll);
+        notes_box.append(&jump);
+        let notes_popover = gtk::Popover::builder().child(&notes_box).build();
+        let bell = gtk::MenuButton::builder()
+            .child(&bell_content)
+            .tooltip_text("Notifikationer (Ctrl+Shift+I)")
+            .popover(&notes_popover)
+            .build();
+        header.pack_end(&bell);
 
         let content = adw::Bin::new();
         let content_view = adw::ToolbarView::new();
@@ -174,7 +234,7 @@ impl Window {
             .build();
 
         let this = Self {
-            ui: Rc::new(Ui { window, toasts, split, sidebar, content, title, unread }),
+            ui: Rc::new(Ui { window, toasts, split, sidebar, content, title, unread, bell, notes }),
             state: Rc::new(RefCell::new(State {
                 backend,
                 tree: Tree::default(),
@@ -187,11 +247,14 @@ impl Window {
                 sidebar_signature: String::new(),
                 content_signature: String::from("\u{0}"),
                 active_pane: None,
+                visible_terminals: Vec::new(),
+                announced: None,
             })),
             building: Rc::new(Cell::new(false)),
         };
         this.install_actions(app);
         this.connect_sidebar();
+        this.connect_notifications(app);
         this.refresh();
         this
     }
@@ -219,6 +282,7 @@ impl Window {
                         terminal.detach();
                     }
                 }
+                self.announce_notifications();
                 self.refresh();
             }
             UiEvent::Delta(changes) => {
@@ -227,6 +291,7 @@ impl Window {
                     state.tree.apply(change);
                 }
                 drop(state);
+                self.announce_notifications();
                 self.refresh();
             }
             UiEvent::Disconnected(error) => {
@@ -274,6 +339,9 @@ impl Window {
         add("close-tab", "<Ctrl><Shift>w", Box::new(Window::close_tab));
         add("paste", "<Ctrl><Shift>v", Box::new(Window::paste));
         add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
+        add("show-notifications", "<Ctrl><Shift>i", Box::new(|w| w.ui.bell.popup()));
+        add("jump-unread", "<Ctrl><Shift>j", Box::new(Window::jump_unread));
+        add("mark-all-read", "", Box::new(Window::mark_all_read));
         add("focus-left", "<Ctrl><Shift>Left", Box::new(|w| w.focus_direction(Direction::Left)));
         add("focus-right", "<Ctrl><Shift>Right", Box::new(|w| w.focus_direction(Direction::Right)));
         add("focus-up", "<Ctrl><Shift>Up", Box::new(|w| w.focus_direction(Direction::Up)));
@@ -516,6 +584,252 @@ impl Window {
         self.ui.toasts.add_toast(adw::Toast::new(&message));
     }
 
+    // ---- notifications -------------------------------------------------
+
+    fn connect_notifications(&self, app: &adw::Application) {
+        // Clicking a desktop banner comes back as this application action.
+        let open = gio::SimpleAction::new("open-notification", Some(glib::VariantTy::STRING));
+        let this = self.clone();
+        open.connect_activate(move |_, target| {
+            let Some(id) = target.and_then(glib::Variant::str) else { return };
+            this.ui.window.present();
+            this.open_notification(id);
+        });
+        app.add_action(&open);
+
+        let this = self.clone();
+        self.ui.bell.popover().inspect(|popover| {
+            popover.connect_show(move |_| this.fill_notifications());
+        });
+
+        // Coming back to the window reads what is in front of the user.
+        let this = self.clone();
+        self.ui.window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                let focused = this.state.borrow().focused_terminal.clone();
+                if let Some(terminal) = focused {
+                    this.acknowledge_terminal(&terminal);
+                }
+            }
+        });
+    }
+
+    /// Sends a desktop banner for each notification that arrived since the
+    /// last call and is not already in front of the user.
+    fn announce_notifications(&self) {
+        let mut state = self.state.borrow_mut();
+        let current: HashSet<String> = state.tree.notifications.keys().cloned().collect();
+        let Some(previous) = state.announced.replace(current.clone()) else {
+            return;
+        };
+        let active = self.ui.window.is_active();
+        let mut banners = Vec::new();
+        let mut seen = Vec::new();
+        for id in current.difference(&previous) {
+            let Some(note) = state.tree.notifications.get(id) else { continue };
+            if !is_unread(note) {
+                continue;
+            }
+            let in_view = note
+                .terminal_id
+                .as_ref()
+                .is_some_and(|terminal| state.visible_terminals.iter().any(|v| v == terminal.as_str()));
+            if active && in_view {
+                // Already in front of the user: read on arrival.
+                seen.push(id.clone());
+                continue;
+            }
+            banners.push((id.clone(), note.title.clone(), note.body.clone()));
+        }
+        drop(state);
+        self.acknowledge(seen);
+        let Some(app) = self.ui.window.application() else { return };
+        for (id, title, body) in banners {
+            let banner = gio::Notification::new(&title);
+            if !body.is_empty() {
+                banner.set_body(Some(&body));
+            }
+            banner.set_default_action_and_target_value(
+                "app.open-notification",
+                Some(&id.to_variant()),
+            );
+            app.send_notification(Some(&id), &banner);
+        }
+    }
+
+    fn fill_notifications(&self) {
+        let state = self.state.borrow();
+        let tree = &state.tree;
+        let mut notes: Vec<_> = tree.notifications.values().collect();
+        notes.sort_by_key(|note| std::cmp::Reverse(note.created_at_ms));
+        self.ui.notes.remove_all();
+        if notes.is_empty() {
+            let empty = gtk::Label::builder()
+                .label("Ingen notifikationer")
+                .margin_top(18)
+                .margin_bottom(18)
+                .css_classes(["dim-label"])
+                .build();
+            self.ui.notes.append(&empty);
+            return;
+        }
+        for note in notes.into_iter().take(100) {
+            let title = gtk::Label::builder()
+                .label(&note.title)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["tm-note-title"])
+                .build();
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            head.append(&title);
+            if is_unread(note) {
+                head.append(&gtk::Label::builder().label("●").css_classes(["tm-unread"]).build());
+            }
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            column.set_margin_top(6);
+            column.set_margin_bottom(6);
+            column.set_margin_start(8);
+            column.set_margin_end(8);
+            column.append(&head);
+            if !note.body.is_empty() {
+                let body = gtk::Label::builder().label(&note.body).xalign(0.0).wrap(true).build();
+                body.set_lines(3);
+                body.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                column.append(&body);
+            }
+            let place = note
+                .terminal_id
+                .as_ref()
+                .and_then(|terminal| workspace_of_terminal(tree, terminal.as_str()))
+                .unwrap_or_default();
+            let time = glib::DateTime::from_unix_local((note.created_at_ms / 1000) as i64)
+                .ok()
+                .and_then(|time| time.format("%H:%M").ok())
+                .map(|time| time.to_string())
+                .unwrap_or_default();
+            let meta_text = if place.is_empty() { time } else { format!("{place} · {time}") };
+            column.append(
+                &gtk::Label::builder().label(meta_text).xalign(0.0).css_classes(["tm-note-meta"]).build(),
+            );
+            let row = gtk::ListBoxRow::builder().child(&column).activatable(true).build();
+            let click = gtk::GestureClick::new();
+            let this = self.clone();
+            let id = note.id.as_str().to_owned();
+            click.connect_released(move |_, _, _, _| {
+                this.ui.bell.popdown();
+                this.open_notification(&id);
+            });
+            row.add_controller(click);
+            self.ui.notes.append(&row);
+        }
+    }
+
+    fn open_notification(&self, id: &str) {
+        let terminal = {
+            let state = self.state.borrow();
+            let Some(note) = state.tree.notifications.get(id) else { return };
+            note.terminal_id.as_ref().map(|terminal| terminal.as_str().to_owned())
+        };
+        match terminal {
+            Some(terminal) => self.jump_to_terminal(&terminal),
+            None => self.acknowledge(vec![id.to_owned()]),
+        }
+    }
+
+    fn jump_unread(&self) {
+        let terminal = {
+            let state = self.state.borrow();
+            state
+                .tree
+                .notifications
+                .values()
+                .filter(|note| is_unread(note))
+                .max_by_key(|note| note.created_at_ms)
+                .and_then(|note| note.terminal_id.as_ref())
+                .map(|terminal| terminal.as_str().to_owned())
+        };
+        self.ui.bell.popdown();
+        if let Some(terminal) = terminal {
+            self.jump_to_terminal(&terminal);
+        }
+    }
+
+    fn mark_all_read(&self) {
+        let ids: Vec<String> = {
+            let state = self.state.borrow();
+            state.tree.notifications.values().filter(|n| is_unread(n)).map(|n| n.id.as_str().to_owned()).collect()
+        };
+        self.acknowledge(ids);
+        self.ui.bell.popdown();
+    }
+
+    /// Shows the terminal: selects its workspace, brings its tab to the
+    /// front of its pane, and gives it the keyboard.
+    fn jump_to_terminal(&self, terminal: &str) {
+        let mut state = self.state.borrow_mut();
+        let tree = &state.tree;
+        let Some(tab) = tree.tab_of_terminal(terminal) else { return };
+        let Some(pane) = tree.panes.get(tab.pane_id.as_str()) else { return };
+        let Some(screen) = tree.screens.get(pane.screen_id.as_str()) else { return };
+        let path = PanePath {
+            workspace: screen.workspace_id.clone(),
+            screen: screen.id.clone(),
+            pane: pane.id.clone(),
+        };
+        let tab_id = tab.id.clone();
+        let screen_id = screen.id.clone();
+        let workspace = screen.workspace_id.as_str().to_owned();
+        state.selected = Some(workspace);
+        state.follow_focus = false;
+        state.focused_terminal = Some(terminal.to_owned());
+        // Force the content to be rebuilt so the focus lands on the target.
+        state.content_signature.clear();
+        state.backend.run(move |client| {
+            let workspace = client.current_session().workspace(path.workspace.clone());
+            workspace.screen(screen_id).focus()?;
+            path.handle(client).tab(tab_id).focus()?;
+            path.handle(client).focus().map(drop)
+        });
+        drop(state);
+        self.refresh();
+        self.acknowledge_terminal(terminal);
+    }
+
+    fn acknowledge_terminal(&self, terminal: &str) {
+        let ids: Vec<String> = {
+            let Ok(state) = self.state.try_borrow() else { return };
+            state
+                .tree
+                .notifications
+                .values()
+                .filter(|n| is_unread(n) && n.terminal_id.as_ref().is_some_and(|t| t.as_str() == terminal))
+                .map(|n| n.id.as_str().to_owned())
+                .collect()
+        };
+        self.acknowledge(ids);
+    }
+
+    fn acknowledge(&self, ids: Vec<String>) {
+        let ids: Vec<cmux::NotificationId> =
+            ids.into_iter().filter_map(|id| cmux::NotificationId::parse(id).ok()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(state) = self.state.try_borrow() else { return };
+        if let Some(app) = self.ui.window.application() {
+            for id in &ids {
+                app.withdraw_notification(id.as_str());
+            }
+        }
+        state.backend.run(move |client| {
+            for chunk in ids.chunks(256) {
+                client.current_session().ack_notifications(CLIENT_ID, chunk)?;
+            }
+            Ok(())
+        });
+    }
+
     // ---- rendering -----------------------------------------------------
 
     fn refresh(&self) {
@@ -544,18 +858,20 @@ impl Window {
     fn refresh_sidebar(&self) {
         let mut state = self.state.borrow_mut();
         let tree = &state.tree;
-        let rows: Vec<(String, String, String, usize)> = tree
+        let rows: Vec<(String, String, String, usize, Option<AgentState>)> = tree
             .workspaces_sorted()
             .into_iter()
             .map(|workspace| {
                 let id = workspace.id.as_str().to_owned();
                 let mut cwd = String::new();
                 let mut unread = 0;
+                let mut agent = None;
                 for screen in tree.screens.values().filter(|s| s.workspace_id.as_str() == id) {
                     for pane in tree.panes.values().filter(|p| p.screen_id == screen.id) {
                         for tab in tree.tabs_of_pane(pane.id.as_str()) {
                             if let TabContentId::Terminal(terminal) = &tab.content_id {
                                 unread += tree.unread_for_terminal(terminal.as_str());
+                                agent = strongest(agent, agent_state(tree, terminal.as_str()));
                                 if cwd.is_empty()
                                     && let Some(terminal) = tree.terminals.get(terminal.as_str())
                                 {
@@ -565,7 +881,7 @@ impl Window {
                         }
                     }
                 }
-                (id, workspace.name.clone(), shorten_home(&cwd), unread)
+                (id, workspace.name.clone(), shorten_home(&cwd), unread, agent)
             })
             .collect();
         let total_unread: usize = rows.iter().map(|row| row.3).sum();
@@ -595,7 +911,7 @@ impl Window {
             return;
         }
         self.ui.sidebar.remove_all();
-        for (id, name, cwd, unread) in rows {
+        for (id, name, cwd, unread, agent) in rows {
             let name_label = gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).build();
             name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -613,6 +929,23 @@ impl Window {
                 let sub = gtk::Label::builder().label(&cwd).xalign(0.0).css_classes(["tm-ws-sub"]).build();
                 sub.set_ellipsize(gtk::pango::EllipsizeMode::Start);
                 body.append(&sub);
+            }
+            match agent {
+                Some(AgentState::Blocked) => body.append(
+                    &gtk::Label::builder()
+                        .label("● agent venter på dig")
+                        .xalign(0.0)
+                        .css_classes(["tm-agent-blocked"])
+                        .build(),
+                ),
+                Some(AgentState::Working) => body.append(
+                    &gtk::Label::builder()
+                        .label("agent arbejder")
+                        .xalign(0.0)
+                        .css_classes(["tm-agent-working"])
+                        .build(),
+                ),
+                _ => {}
             }
             let row = gtk::ListBoxRow::builder().child(&body).name(&id).build();
             self.ui.sidebar.append(&row);
@@ -712,6 +1045,7 @@ impl Window {
         let mut state = self.state.borrow_mut();
         let live: Vec<String> = state.tree.terminals.keys().cloned().collect();
         state.terminals.retain(|id, _| live.contains(id));
+        state.visible_terminals.clone_from(&used);
         let target = focus_target
             .filter(|id| used.contains(id))
             .or_else(|| used.first().cloned())
@@ -828,6 +1162,10 @@ impl Window {
         strip.add_css_class("tm-tabs");
         let mut body: Option<gtk::Widget> = None;
         let mut pending_terminal = None;
+        let pane_unread = tabs.iter().any(|tab| match &tab.content_id {
+            TabContentId::Terminal(id) => tree.unread_for_terminal(id.as_str()) > 0,
+            TabContentId::Browser(_) => false,
+        });
         for tab in &tabs {
             let is_active = Some(&tab.id) == active.as_ref();
             let button = gtk::Button::builder()
@@ -880,7 +1218,7 @@ impl Window {
         let holder = adw::Bin::builder().hexpand(true).vexpand(true).build();
         holder.set_child(body.as_ref());
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        pane.add_css_class("tm-pane");
+        pane.add_css_class(if pane_unread { "tm-pane-unread" } else { "tm-pane" });
         pane.set_hexpand(true);
         pane.set_vexpand(true);
         pane.append(&strip);
@@ -919,13 +1257,20 @@ impl Window {
         state.backend.run(move |client| path.handle(client).focus().map(drop));
     }
 
+    fn terminal_focused(&self, terminal: &str) {
+        self.report_focus(terminal);
+        if self.ui.window.is_active() {
+            self.acknowledge_terminal(terminal);
+        }
+    }
+
     fn terminal_view(&self, id: &cmux::TerminalId) -> TerminalView {
         let key = id.as_str().to_owned();
         if let Some(view) = self.state.borrow().terminals.get(&key) {
             return view.clone();
         }
         let this = self.clone();
-        let on_focus: Rc<dyn Fn(&str)> = Rc::new(move |terminal: &str| this.report_focus(terminal));
+        let on_focus: Rc<dyn Fn(&str)> = Rc::new(move |terminal: &str| this.terminal_focused(terminal));
         let backend = self.state.borrow().backend.clone();
         let view = TerminalView::new(&backend, id.clone(), on_focus);
         self.state.borrow_mut().terminals.insert(key, view.clone());
@@ -971,6 +1316,32 @@ impl Window {
             .build()
             .upcast()
     }
+}
+
+fn agent_state(tree: &Tree, terminal: &str) -> Option<AgentState> {
+    tree.agents
+        .values()
+        .filter(|agent| agent.terminal_id.as_str() == terminal)
+        .map(|agent| agent.state)
+        .fold(None, |best, state| strongest(best, Some(state)))
+}
+
+/// The state that most needs the user: blocked over working over the rest.
+fn strongest(a: Option<AgentState>, b: Option<AgentState>) -> Option<AgentState> {
+    let rank = |state: Option<AgentState>| match state {
+        Some(AgentState::Blocked) => 3,
+        Some(AgentState::Working) => 2,
+        Some(_) => 1,
+        None => 0,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn workspace_of_terminal(tree: &Tree, terminal: &str) -> Option<String> {
+    let tab = tree.tab_of_terminal(terminal)?;
+    let pane = tree.panes.get(tab.pane_id.as_str())?;
+    let screen = tree.screens.get(pane.screen_id.as_str())?;
+    tree.workspaces.get(screen.workspace_id.as_str()).map(|workspace| workspace.name.clone())
 }
 
 fn paned_extent(paned: &gtk::Paned) -> i32 {

@@ -138,7 +138,16 @@ impl Tree {
     pub fn unread_for_terminal(&self, terminal_id: &str) -> usize {
         self.notifications
             .values()
-            .filter(|n| n.unread && n.terminal_id.as_ref().is_some_and(|t| t.as_str() == terminal_id))
+            .filter(|n| is_unread(n) && n.terminal_id.as_ref().is_some_and(|t| t.as_str() == terminal_id))
             .count()
     }
+}
+
+/// The identity this install acknowledges notifications under.
+pub const CLIENT_ID: &str = "tallymux";
+
+/// Read state is per client install: a notification stays unread here until
+/// this install acknowledged it, whatever other frontends have seen.
+pub fn is_unread(notification: &NotificationSnapshot) -> bool {
+    notification.unread && !notification.read_by.iter().any(|client| client == CLIENT_ID)
 }

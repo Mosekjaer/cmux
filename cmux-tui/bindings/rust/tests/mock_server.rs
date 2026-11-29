@@ -1628,8 +1628,9 @@ fn invalid_cancel_responses_close_and_never_send_a_second_cancel() {
                             "item":{
                                 "kind":"snapshot",
                                 "cursor":{"generation":"g","revision":"1"},
-                                "snapshot":resource_snapshot(),
-                                "future":true,
+                                // Unknown fields are ignored, so the item
+                                // is malformed by its snapshot's type.
+                                "snapshot":"not a snapshot",
                             },
                         })
                     )
