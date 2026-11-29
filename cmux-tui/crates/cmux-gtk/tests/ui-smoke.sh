@@ -35,10 +35,11 @@ export XDG_DATA_HOME="$data"
 # Settings and account choices of a test never touch the user's.
 export XDG_CONFIG_HOME="${LIMUX_TEST_CONFIG:-$data/config}"
 # A new workspace asks for a Claude account when the machine has several
-# profiles. Tests that are not about that question run without it.
+# profiles, and starts claude in it. Tests that are not about that run
+# without both.
 if [ -z "${LIMUX_TEST_CONFIG:-}" ]; then
   mkdir -p "$XDG_CONFIG_HOME/limux"
-  echo '{"ask_claude_account": false}' > "$XDG_CONFIG_HOME/limux/settings.json"
+  echo '{"ask_claude_account": false, "auto_claude": false}' > "$XDG_CONFIG_HOME/limux/settings.json"
 fi
 export LIMUX_APP_ID="com.mosekjaer.Limux.Test$$"
 export LIMUX_BIN="$root/target/debug/limux"

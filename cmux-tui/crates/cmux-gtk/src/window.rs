@@ -813,24 +813,44 @@ impl Window {
         dialog.present(Some(&self.ui.window));
     }
 
-    /// Stores the account chosen for a workspace once the session reports
-    /// the workspace's id.
+    /// Finishes a workspace this window created, once the session reports
+    /// its id: stores the chosen account, then starts `claude` in its first
+    /// terminal. The account is saved first, because the launch reads it.
     fn remember_account(
         &self,
         created: async_channel::Receiver<WorkspaceId>,
         account: Option<String>,
     ) {
-        let Some(account) = account else { return };
         let this = self.clone();
         glib::spawn_future_local(async move {
             let Ok(id) = created.recv().await else { return };
-            let saved = {
-                let mut state = this.state.borrow_mut();
-                state.accounts.workspaces.insert(id.as_str().to_owned(), account);
-                state.accounts.save()
-            };
-            this.report_save(saved);
-            this.refresh_sidebar();
+            if let Some(account) = account {
+                let saved = {
+                    let mut state = this.state.borrow_mut();
+                    state.accounts.workspaces.insert(id.as_str().to_owned(), account);
+                    state.accounts.save()
+                };
+                this.report_save(saved);
+                this.refresh_sidebar();
+            }
+            let state = this.state.borrow();
+            if !state.settings.auto_claude {
+                return;
+            }
+            state.backend.run(move |client| {
+                let session = client.current_session();
+                for screen in session.workspace(id).screens()? {
+                    for pane in screen.panes()? {
+                        for tab in pane.tabs()? {
+                            if let TabContentId::Terminal(terminal) = tab.refresh()?.content_id {
+                                // The shell reads this once it is up.
+                                return session.terminal(terminal).write_text("claude\n").map(drop);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
         });
     }
 

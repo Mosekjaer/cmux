@@ -102,6 +102,21 @@ impl Window {
             this.report_save(saved);
         });
         claude_group.add(&ask_row);
+        let auto_row = adw::SwitchRow::builder()
+            .title("Start claude i nye workspaces")
+            .subtitle("I workspacets første terminal. Nye faner og splits er altid en shell")
+            .active(self.state.borrow().settings.auto_claude)
+            .build();
+        let this = self.clone();
+        auto_row.connect_active_notify(move |row| {
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                state.settings.auto_claude = row.is_active();
+                state.settings.save()
+            };
+            this.report_save(saved);
+        });
+        claude_group.add(&auto_row);
         page.add(&claude_group);
         page
     }

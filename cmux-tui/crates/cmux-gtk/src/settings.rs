@@ -51,6 +51,8 @@ pub struct Settings {
     /// Ask which Claude Code account a new workspace uses, when there are
     /// several profiles.
     pub ask_claude_account: bool,
+    /// Start `claude` in the first terminal of a workspace made in Limux.
+    pub auto_claude: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             theme: Theme::default(),
             shortcuts: BTreeMap::new(),
             ask_claude_account: true,
+            auto_claude: true,
         }
     }
 }
@@ -96,6 +99,7 @@ impl Settings {
                 .filter_map(|(action, accel)| Some((action.clone(), accel.as_str()?.to_owned())))
                 .collect(),
             ask_claude_account: value["ask_claude_account"].as_bool().unwrap_or(true),
+            auto_claude: value["auto_claude"].as_bool().unwrap_or(true),
         }
     }
 
@@ -110,6 +114,7 @@ impl Settings {
             "theme": self.theme.key(),
             "shortcuts": self.shortcuts,
             "ask_claude_account": self.ask_claude_account,
+            "auto_claude": self.auto_claude,
         });
         std::fs::write(path, format!("{value:#}\n"))
     }
