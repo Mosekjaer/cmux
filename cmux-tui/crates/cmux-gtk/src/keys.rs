@@ -31,6 +31,66 @@ pub fn chord(key: Key, state: ModifierType) -> Option<String> {
     Some(with_modifiers(&lower, ctrl, alt, false))
 }
 
+/// The bytes a terminal program reads for a chord, in the classic xterm
+/// encoding. Used where no session encodes the key for us (the sidebar
+/// plugin's PTY takes raw bytes).
+pub fn bytes(chord: &str) -> Option<Vec<u8>> {
+    let mut parts: Vec<&str> = chord.split('+').collect();
+    let name = parts.pop()?;
+    let (ctrl, alt, shift) =
+        (parts.contains(&"ctrl"), parts.contains(&"alt"), parts.contains(&"shift"));
+    // xterm's modifier parameter: 1 plus shift 1, alt 2, ctrl 4.
+    let modifier = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+    let csi = |letter: char| {
+        if modifier == 1 { format!("\x1b[{letter}") } else { format!("\x1b[1;{modifier}{letter}") }
+    };
+    let tilde = |code: u8| {
+        if modifier == 1 { format!("\x1b[{code}~") } else { format!("\x1b[{code};{modifier}~") }
+    };
+    let alt_prefixed = |text: &str| if alt { format!("\x1b{text}") } else { text.to_owned() };
+    let encoded = match name {
+        "enter" => alt_prefixed("\r"),
+        "tab" => alt_prefixed("\t"),
+        "backtab" => "\x1b[Z".to_owned(),
+        "escape" => "\x1b".to_owned(),
+        "backspace" => alt_prefixed("\x7f"),
+        "up" => csi('A'),
+        "down" => csi('B'),
+        "right" => csi('C'),
+        "left" => csi('D'),
+        "home" => csi('H'),
+        "end" => csi('F'),
+        "insert" => tilde(2),
+        "delete" => tilde(3),
+        "pageup" => tilde(5),
+        "pagedown" => tilde(6),
+        "f1" => "\x1bOP".to_owned(),
+        "f2" => "\x1bOQ".to_owned(),
+        "f3" => "\x1bOR".to_owned(),
+        "f4" => "\x1bOS".to_owned(),
+        "f5" => tilde(15),
+        "f6" => tilde(17),
+        "f7" => tilde(18),
+        "f8" => tilde(19),
+        "f9" => tilde(20),
+        "f10" => tilde(21),
+        "f11" => tilde(23),
+        "f12" => tilde(24),
+        _ => {
+            let mut characters = name.chars();
+            let character = characters.next().filter(|_| characters.next().is_none())?;
+            let text = if ctrl && character.is_ascii() {
+                // Ctrl clears the top bits: ctrl+c is 0x03.
+                char::from(character.to_ascii_uppercase() as u8 & 0x1f).to_string()
+            } else {
+                character.to_string()
+            };
+            alt_prefixed(&text)
+        }
+    };
+    Some(encoded.into_bytes())
+}
+
 fn with_modifiers(name: &str, ctrl: bool, alt: bool, shift: bool) -> String {
     let mut chord = String::new();
     if ctrl {
@@ -96,6 +156,18 @@ mod tests {
             Some("ctrl+shift+left")
         );
         assert_eq!(chord(Key::ISO_Left_Tab, ModifierType::SHIFT_MASK).as_deref(), Some("backtab"));
+    }
+
+    #[test]
+    fn chords_encode_to_xterm_bytes() {
+        assert_eq!(bytes("enter").as_deref(), Some(&b"\r"[..]));
+        assert_eq!(bytes("ctrl+c").as_deref(), Some(&[0x03][..]));
+        assert_eq!(bytes("alt+x").as_deref(), Some(&b"\x1bx"[..]));
+        assert_eq!(bytes("up").as_deref(), Some(&b"\x1b[A"[..]));
+        assert_eq!(bytes("ctrl+shift+left").as_deref(), Some(&b"\x1b[1;6D"[..]));
+        assert_eq!(bytes("pagedown").as_deref(), Some(&b"\x1b[6~"[..]));
+        assert_eq!(bytes("f5").as_deref(), Some(&b"\x1b[15~"[..]));
+        assert_eq!(bytes("ctrl+unknownkey"), None);
     }
 
     #[test]

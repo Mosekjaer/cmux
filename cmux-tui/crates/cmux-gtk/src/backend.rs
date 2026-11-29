@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use cmux::{
     BrowserAttachOptions, BrowserAttachmentItem, BrowserId, Client, Config, EventStreamOptions,
-    PixelSize, ResourceChange, ResourceSnapshot, SessionEvent, Size, StreamPoll,
+    PixelSize, ResourceChange, ResourceSnapshot, SessionEvent, SidebarEnsureOptions,
+    SidebarViewItem, Size, StreamPoll,
     TerminalAttachOptions, TerminalAttachmentItem, TerminalId,
 };
 
@@ -29,6 +30,10 @@ pub enum UiEvent {
     TerminalEnded { id: String, error: Option<String> },
     Browser { id: String, item: BrowserAttachmentItem },
     BrowserEnded { id: String, error: Option<String> },
+    Sidebar(SidebarViewItem),
+    /// The sidebar plugin's stream ended; an error says why, and a session
+    /// without a plugin ends it at once.
+    SidebarEnded(Option<String>),
     /// A mutation the user asked for failed; shown as a toast.
     Failed(String),
 }
@@ -252,6 +257,52 @@ impl Backend {
                 StreamPoll::Item(item) => {
                     self.emit(UiEvent::Terminal { id: key.clone(), item: item.value });
                 }
+                StreamPoll::TimedOut => {}
+                StreamPoll::End => return Ok(()),
+            }
+        }
+    }
+
+    /// Attaches the session's sidebar plugin, sized to the view.
+    pub fn attach_sidebar(&self, size: Size) -> TerminalLink {
+        let (sizes, sizes_rx) = mpsc::channel::<Size>();
+        let backend = self.clone();
+        thread::Builder::new()
+            .name("limux-sidebar".into())
+            .spawn(move || {
+                let error = backend.stream_sidebar(size, &sizes_rx).err();
+                backend.emit(UiEvent::SidebarEnded(error.map(|error| error.to_string())));
+            })
+            .expect("spawn sidebar thread");
+        TerminalLink { sizes }
+    }
+
+    fn stream_sidebar(&self, size: Size, sizes: &mpsc::Receiver<Size>) -> cmux::Result<()> {
+        let Some(client) = self.client() else {
+            return Ok(());
+        };
+        let session = client.current_session();
+        // Fails when the session has no sidebar plugin configured.
+        session.ensure_sidebar_view(SidebarEnsureOptions { size, relaunch: None })?;
+        let view = session.current_sidebar_view();
+        let mut stream = view.attach()?;
+        loop {
+            let mut latest = None;
+            loop {
+                match sizes.try_recv() {
+                    Ok(size) => latest = Some(size),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                }
+            }
+            if let Some(size) = latest {
+                view.resize(size)?;
+            }
+            if self.is_stopped() {
+                return Ok(());
+            }
+            match stream.next_timeout(Duration::from_millis(16))? {
+                StreamPoll::Item(item) => self.emit(UiEvent::Sidebar(item.value)),
                 StreamPoll::TimedOut => {}
                 StreamPoll::End => return Ok(()),
             }

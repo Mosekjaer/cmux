@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use cmux::{
     InputModifier, MouseButton, ReadHistoryOptions, ReadScreenOptions, RenderCursor,
-    RenderCursorStyle, RenderRow, RenderRun, RenderUnderline, Size,
-    TerminalAttachmentItem, TerminalId, TerminalKeysOptions, TerminalMouseKind,
-    TerminalMouseOptions,
+    RenderCursorStyle, RenderPatch, RenderRow, RenderRun, RenderSnapshot, RenderUnderline,
+    SidebarInputOptions, SidebarViewItem, Size, TerminalAttachmentItem, TerminalId,
+    TerminalKeysOptions, TerminalMouseKind, TerminalMouseOptions,
 };
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib, pango};
@@ -29,8 +29,16 @@ const DEFAULT_BG: Rgb = (0.075, 0.08, 0.085);
 /// Space between the widget edge and the cell grid, in pixels.
 const PADDING: f64 = 4.0;
 
+/// What a view shows: a terminal, or the session's sidebar plugin, which is
+/// a terminal program without scrollback or mouse.
+#[derive(Clone)]
+enum Source {
+    Terminal(TerminalId),
+    Sidebar,
+}
+
 struct State {
-    id: TerminalId,
+    source: Source,
     backend: Backend,
     link: Option<TerminalLink>,
     size: Size,
@@ -69,6 +77,15 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn new(backend: &Backend, id: TerminalId, font: &str, on_focus: Rc<dyn Fn(&str)>) -> Self {
+        Self::build(backend, Source::Terminal(id), font, on_focus)
+    }
+
+    /// A view of the session's sidebar plugin.
+    pub fn new_sidebar(backend: &Backend, font: &str) -> Self {
+        Self::build(backend, Source::Sidebar, font, Rc::new(|_| {}))
+    }
+
+    fn build(backend: &Backend, source: Source, font: &str, on_focus: Rc<dyn Fn(&str)>) -> Self {
         let area = gtk::DrawingArea::builder()
             .hexpand(true)
             .vexpand(true)
@@ -80,7 +97,7 @@ impl TerminalView {
         let font = pango::FontDescription::from_string(font);
         let (cell_width, cell_height) = measure_cell(&area, &font);
         let state = Rc::new(RefCell::new(State {
-            id,
+            source,
             backend: backend.clone(),
             link: None,
             size: Size { cols: 0, rows: 0 },
@@ -110,41 +127,57 @@ impl TerminalView {
     }
 
     pub fn apply(&self, item: TerminalAttachmentItem) {
-        let mut state = self.state.borrow_mut();
         match item {
-            TerminalAttachmentItem::Snapshot { render, .. } => {
-                state.size = render.size;
-                state.fg = parse_color(render.default_fg.as_str()).unwrap_or(DEFAULT_FG);
-                state.bg = parse_color(render.default_bg.as_str()).unwrap_or(DEFAULT_BG);
-                state.rows = vec![Vec::new(); usize::from(render.size.rows)];
-                state.put_rows(render.rows);
-                state.cursor = Some(render.cursor);
-                state.set_scrollback(u64::from(render.scrollback_rows));
-            }
-            TerminalAttachmentItem::Patch { render, .. } => {
-                if let Some(size) = render.size {
-                    state.size = size;
-                }
-                if let Some(rows) = render.scrollback_rows {
-                    state.set_scrollback(u64::from(rows));
-                }
-                if let Some(color) = render.default_fg.as_ref() {
-                    state.fg = parse_color(color.as_str()).unwrap_or(DEFAULT_FG);
-                }
-                if let Some(color) = render.default_bg.as_ref() {
-                    state.bg = parse_color(color.as_str()).unwrap_or(DEFAULT_BG);
-                }
-                let rows = usize::from(state.size.rows);
-                if render.full_reset {
-                    state.rows = vec![Vec::new(); rows];
-                } else {
-                    state.rows.resize(rows, Vec::new());
-                }
-                state.put_rows(render.rows);
-                state.cursor = Some(render.cursor);
-            }
+            TerminalAttachmentItem::Snapshot { render, .. } => self.apply_snapshot(render),
+            TerminalAttachmentItem::Patch { render, .. } => self.apply_patch(render),
             TerminalAttachmentItem::Scroll { .. } | TerminalAttachmentItem::Unknown { .. } => {}
         }
+    }
+
+    pub fn apply_sidebar(&self, item: SidebarViewItem) {
+        match item {
+            SidebarViewItem::Snapshot { render, .. } => self.apply_snapshot(render),
+            SidebarViewItem::Patch { render, .. } => self.apply_patch(render),
+            SidebarViewItem::Scroll { .. } | SidebarViewItem::Unknown { .. } => {}
+        }
+    }
+
+    fn apply_snapshot(&self, render: RenderSnapshot) {
+        let mut state = self.state.borrow_mut();
+        state.size = render.size;
+        state.fg = parse_color(render.default_fg.as_str()).unwrap_or(DEFAULT_FG);
+        state.bg = parse_color(render.default_bg.as_str()).unwrap_or(DEFAULT_BG);
+        state.rows = vec![Vec::new(); usize::from(render.size.rows)];
+        state.put_rows(render.rows);
+        state.cursor = Some(render.cursor);
+        state.set_scrollback(u64::from(render.scrollback_rows));
+        drop(state);
+        self.load_history();
+        self.area.queue_draw();
+    }
+
+    fn apply_patch(&self, render: RenderPatch) {
+        let mut state = self.state.borrow_mut();
+        if let Some(size) = render.size {
+            state.size = size;
+        }
+        if let Some(rows) = render.scrollback_rows {
+            state.set_scrollback(u64::from(rows));
+        }
+        if let Some(color) = render.default_fg.as_ref() {
+            state.fg = parse_color(color.as_str()).unwrap_or(DEFAULT_FG);
+        }
+        if let Some(color) = render.default_bg.as_ref() {
+            state.bg = parse_color(color.as_str()).unwrap_or(DEFAULT_BG);
+        }
+        let rows = usize::from(state.size.rows);
+        if render.full_reset {
+            state.rows = vec![Vec::new(); rows];
+        } else {
+            state.rows.resize(rows, Vec::new());
+        }
+        state.put_rows(render.rows);
+        state.cursor = Some(render.cursor);
         drop(state);
         self.load_history();
         self.area.queue_draw();
@@ -194,10 +227,13 @@ impl TerminalView {
             done(0, None);
             return;
         }
+        let Some(id) = self.state.borrow().terminal() else {
+            done(0, None);
+            return;
+        };
         let (results, results_rx) = async_channel::bounded(1);
         {
             let state = self.state.borrow();
-            let id = state.id.clone();
             state.backend.run(move |client| {
                 let terminal = client.current_session().terminal(id);
                 // Scrollback comes newest page first; `next` is the first row
@@ -335,8 +371,9 @@ impl TerminalView {
             if state.history_loading || !state.needs_history() {
                 return;
             }
+            let Some(id) = state.terminal() else { return };
             state.history_loading = true;
-            (state.id.clone(), state.backend.clone(), state.view_top())
+            (id, state.backend.clone(), state.view_top())
         };
         let (results, results_rx) = async_channel::bounded(1);
         backend.run(move |client| {
@@ -461,7 +498,10 @@ impl TerminalView {
                 }
             }
             None => {
-                state.link = Some(state.backend.attach_terminal(state.id.clone(), size));
+                state.link = Some(match &state.source {
+                    Source::Terminal(id) => state.backend.attach_terminal(id.clone(), size),
+                    Source::Sidebar => state.backend.attach_sidebar(size),
+                });
             }
         }
     }
@@ -472,12 +512,7 @@ impl TerminalView {
         let this = self.clone();
         input_method.connect_commit(move |_, text| {
             this.snap_to_bottom();
-            let state = this.state.borrow();
-            let id = state.id.clone();
-            let text = text.to_owned();
-            state.backend.run(move |client| {
-                client.current_session().terminal(id).write_text(text).map(drop)
-            });
+            this.state.borrow().send_text(text.to_owned());
         });
 
         let key_controller = gtk::EventControllerKey::new();
@@ -500,15 +535,7 @@ impl TerminalView {
                 return glib::Propagation::Proceed;
             };
             this.snap_to_bottom();
-            let state = this.state.borrow();
-            let id = state.id.clone();
-            state.backend.run(move |client| {
-                client
-                    .current_session()
-                    .terminal(id)
-                    .keys(TerminalKeysOptions { keys: vec![chord] })
-                    .map(drop)
-            });
+            this.state.borrow().send_chord(chord);
             glib::Propagation::Stop
         });
         self.area.add_controller(key_controller);
@@ -520,8 +547,9 @@ impl TerminalView {
         focus_controller.connect_enter(move |_| {
             method.focus_in();
             area.queue_draw();
-            let id = state.borrow().id.as_str().to_owned();
-            on_focus(&id);
+            if let Some(id) = state.borrow().terminal() {
+                on_focus(id.as_str());
+            }
         });
         let area = self.area.clone();
         focus_controller.connect_leave(move |_| {
@@ -645,7 +673,8 @@ impl State {
         delta_rows: Option<i32>,
         modifiers: &[InputModifier],
     ) {
-        let id = self.id.clone();
+        // A sidebar plugin gets no mouse input.
+        let Some(id) = self.terminal() else { return };
         let options = TerminalMouseOptions {
             kind,
             row: cell.1 as u16,
@@ -659,6 +688,52 @@ impl State {
         });
     }
 
+    fn terminal(&self) -> Option<TerminalId> {
+        match &self.source {
+            Source::Terminal(id) => Some(id.clone()),
+            Source::Sidebar => None,
+        }
+    }
+
+    /// Sends typed text to the program in the view.
+    fn send_text(&self, text: String) {
+        match self.terminal() {
+            Some(id) => self.backend.run(move |client| {
+                client.current_session().terminal(id).write_text(text).map(drop)
+            }),
+            None => self.send_sidebar(text.into_bytes()),
+        }
+    }
+
+    /// Sends a named key chord. A terminal's session encodes it for the
+    /// terminal's modes; the sidebar plugin takes bytes, encoded here.
+    fn send_chord(&self, chord: String) {
+        match self.terminal() {
+            Some(id) => self.backend.run(move |client| {
+                client
+                    .current_session()
+                    .terminal(id)
+                    .keys(TerminalKeysOptions { keys: vec![chord] })
+                    .map(drop)
+            }),
+            None => {
+                if let Some(bytes) = keys::bytes(&chord) {
+                    self.send_sidebar(bytes);
+                }
+            }
+        }
+    }
+
+    fn send_sidebar(&self, data: Vec<u8>) {
+        self.backend.run(move |client| {
+            client
+                .current_session()
+                .current_sidebar_view()
+                .input(SidebarInputOptions { data })
+                .map(drop)
+        });
+    }
+
     /// The absolute row shown on the view's first line.
     fn view_top(&self) -> u64 {
         self.scrollback - self.back
@@ -667,6 +742,8 @@ impl State {
     /// Records the scrollback length. A scrolled view keeps showing the same
     /// rows while new output arrives below it.
     fn set_scrollback(&mut self, rows: u64) {
+        // The sidebar plugin's history cannot be read, so it has none here.
+        let rows = if self.terminal().is_some() { rows } else { 0 };
         if self.back > 0 && rows > self.scrollback {
             self.back += rows - self.scrollback;
         }

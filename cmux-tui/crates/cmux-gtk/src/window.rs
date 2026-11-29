@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    AgentState, BrowserCreateOptions, Client, CreatePaneOptions, CreateScreenOptions, Direction, LayoutDirection, LayoutNode, MoveDestination, Pane, PaneId, ScreenId, Size, SplitId,
+    AgentState, BrowserCreateOptions, Client, CreatePaneOptions, CreateScreenOptions, Direction, LayoutDirection, LayoutNode, MoveDestination, Pane, PaneId, ScreenId, SidebarEnsureOptions, Size, SplitId,
     SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
@@ -111,6 +111,7 @@ struct Ui {
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     search_count: gtk::Label,
+    plugin_holder: adw::Bin,
 }
 
 struct State {
@@ -130,6 +131,8 @@ struct State {
     provider: BrowserProvider,
     browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    /// The view of the session's sidebar plugin, when it has one.
+    sidebar_plugin: Option<TerminalView>,
     remote: Option<Remote>,
     dragged: Option<Dragged>,
     /// The terminal the search bar searches: the one focused when it opened.
@@ -228,7 +231,16 @@ impl Window {
         sidebar_header.pack_end(&new_workspace);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_top_bar(&sidebar_header);
-        sidebar_view.set_content(Some(&sidebar_scroll));
+        // A sidebar plugin of the session shows under the workspaces.
+        let plugin_holder = adw::Bin::builder().visible(false).height_request(160).build();
+        let sidebar_body = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .start_child(&sidebar_scroll)
+            .end_child(&plugin_holder)
+            .resize_end_child(true)
+            .shrink_start_child(false)
+            .build();
+        sidebar_view.set_content(Some(&sidebar_body));
 
         let title = adw::WindowTitle::new("Limux", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
@@ -365,6 +377,7 @@ impl Window {
                 search_bar,
                 search_entry,
                 search_count,
+                plugin_holder,
             }),
             state: Rc::new(RefCell::new(State {
                 backend,
@@ -380,6 +393,7 @@ impl Window {
                 provider: browser_provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                sidebar_plugin: None,
                 remote,
                 dragged: None,
                 search_target: None,
@@ -448,6 +462,7 @@ impl Window {
                     for browser in browsers {
                         browser.detach();
                     }
+                    self.attach_sidebar_plugin();
                 }
                 self.announce_notifications();
                 self.refresh();
@@ -499,6 +514,20 @@ impl Window {
                 if let (Some(view), true) = (view, connected) {
                     view.ended(error);
                 }
+            }
+            UiEvent::Sidebar(item) => {
+                let view = self.state.borrow().sidebar_plugin.clone();
+                if let Some(view) = view {
+                    view.apply_sidebar(item);
+                }
+            }
+            UiEvent::SidebarEnded(error) => {
+                if let Some(error) = error {
+                    eprintln!("limux: sidebar-plugin: {error}");
+                }
+                self.state.borrow_mut().sidebar_plugin = None;
+                self.ui.plugin_holder.set_child(gtk::Widget::NONE);
+                self.ui.plugin_holder.set_visible(false);
             }
             UiEvent::Failed(message) => {
                 self.ui.toasts.add_toast(adw::Toast::new(&message));
@@ -629,12 +658,40 @@ impl Window {
         self.apply_font();
     }
 
+    /// Shows the session's sidebar plugin under the workspaces, if the
+    /// session has one configured.
+    fn attach_sidebar_plugin(&self) {
+        let (results, results_rx) = async_channel::bounded(1);
+        self.state.borrow().backend.run(move |client| {
+            let probe = SidebarEnsureOptions { size: Size { cols: 30, rows: 12 }, relaunch: None };
+            // A session without a plugin refuses; that is not a failure.
+            let configured = client.current_session().ensure_sidebar_view(probe).is_ok();
+            let _ = results.send_blocking(configured);
+            Ok(())
+        });
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            if results_rx.recv().await != Ok(true) {
+                return;
+            }
+            let view = {
+                let mut state = this.state.borrow_mut();
+                let view = TerminalView::new_sidebar(&state.backend, &state.settings.font());
+                state.sidebar_plugin = Some(view.clone());
+                view
+            };
+            this.ui.plugin_holder.set_child(Some(&view.area));
+            this.ui.plugin_holder.set_visible(true);
+        });
+    }
+
     /// Saves the settings and gives every terminal the current font.
     fn apply_font(&self) {
         let state = self.state.borrow();
         let font = state.settings.font();
         let saved = state.settings.save();
-        let views: Vec<TerminalView> = state.terminals.values().cloned().collect();
+        let views: Vec<TerminalView> =
+            state.terminals.values().chain(state.sidebar_plugin.as_ref()).cloned().collect();
         drop(state);
         for view in views {
             view.set_font(&font);
