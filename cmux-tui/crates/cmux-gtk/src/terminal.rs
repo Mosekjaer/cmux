@@ -411,6 +411,11 @@ impl TerminalView {
 
     /// Drops the stream so the next allocation attaches again. Used after the
     /// connection to the session was lost and re-established.
+    /// Ends the attachment for good; the window is closing.
+    pub fn release(&self) {
+        self.state.borrow_mut().link = None;
+    }
+
     pub fn detach(&self) {
         let mut state = self.state.borrow_mut();
         state.link = None;

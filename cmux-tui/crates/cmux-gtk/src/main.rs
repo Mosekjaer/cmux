@@ -30,43 +30,81 @@ fn main() -> glib::ExitCode {
         .application_id(app_id)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    // One process owns the window; a second `limux [DIR]` hands its
+    // One process owns every window; a second `limux [DIR]` hands its
     // folders to it and exits.
-    let window: Rc<RefCell<Option<window::Window>>> = Rc::new(RefCell::new(None));
-    let on_activate = window.clone();
+    let windows = Windows::default();
+    let on_activate = windows.clone();
     app.connect_activate(move |app| {
-        ensure_window(app, &on_activate).present();
+        on_activate.front(app).present();
     });
+    let on_open = windows.clone();
     app.connect_open(move |app, files, _| {
-        let window = ensure_window(app, &window);
+        let window = on_open.front(app);
         window.present();
         for folder in files.iter().filter_map(gio::File::path).filter(|path| path.is_dir()) {
             window.open_folder(&folder);
         }
     });
+    let new_window = gio::SimpleAction::new("new-window", None);
+    let on_new = windows.clone();
+    let for_new = app.clone();
+    new_window.connect_activate(move |_, _| on_new.open(&for_new).present());
+    app.add_action(&new_window);
+    // The browser provider's Chrome ends with the application.
+    app.connect_shutdown(move |_| {
+        if let Some(provider) = windows.provider.borrow().as_ref() {
+            provider.shutdown();
+        }
+    });
     app.run()
 }
 
-fn ensure_window(app: &adw::Application, slot: &Rc<RefCell<Option<window::Window>>>) -> window::Window {
-    if let Some(window) = slot.borrow().as_ref() {
-        return window.clone();
-    }
-    let session = std::env::var("LIMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
-    let (backend, events) = backend::Backend::start(&session);
-    let window = window::Window::new(app, backend);
+/// The open windows and what they share. Every window shows the same session
+/// through its own connection; one browser provider serves them all.
+#[derive(Clone, Default)]
+struct Windows {
+    open: Rc<RefCell<Vec<window::Window>>>,
+    provider: Rc<RefCell<Option<browser_provider::BrowserProvider>>>,
+}
 
-    let pump = window.clone();
-    glib::spawn_future_local(async move {
-        while let Ok(event) = events.recv().await {
-            pump.handle(event);
+impl Windows {
+    /// The window that was opened last, or a first one.
+    fn front(&self, app: &adw::Application) -> window::Window {
+        self.open.borrow_mut().retain(|window| window.widget().is_visible());
+        let last = self.open.borrow().last().cloned();
+        last.unwrap_or_else(|| self.open(app))
+    }
+
+    fn open(&self, app: &adw::Application) -> window::Window {
+        let session = std::env::var("LIMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
+        let (backend, events) = backend::Backend::start(&session);
+        let provider = self
+            .provider
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let reporter = backend.clone();
+                browser_provider::BrowserProvider::start(backend.socket(), move |message| {
+                    reporter.report(message);
+                })
+            })
+            .clone();
+        let window = window::Window::new(app, backend, provider);
+
+        let pump = window.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(event) = events.recv().await {
+                pump.handle(event);
+            }
+        });
+
+        if let Ok(spec) = std::env::var("LIMUX_SNAPSHOT") {
+            schedule_snapshot(app, window.widget(), &spec);
         }
-    });
-
-    if let Ok(spec) = std::env::var("LIMUX_SNAPSHOT") {
-        schedule_snapshot(app, window.widget(), &spec);
+        let mut open = self.open.borrow_mut();
+        open.retain(|window| window.widget().is_visible());
+        open.push(window.clone());
+        window
     }
-    *slot.borrow_mut() = Some(window.clone());
-    window
 }
 
 /// Development aid: `LIMUX_SNAPSHOT=<path>[,<ms>]` renders the window to a

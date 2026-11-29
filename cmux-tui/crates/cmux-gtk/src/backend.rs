@@ -10,6 +10,7 @@
 //!   viewer resizes, which must happen on the stream's own connection.
 
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -40,6 +41,8 @@ pub struct Backend {
     slot: Arc<RwLock<Option<Client>>>,
     jobs: mpsc::Sender<Job>,
     ui: async_channel::Sender<UiEvent>,
+    /// Set when the window is gone; the threads then end.
+    stopped: Arc<AtomicBool>,
 }
 
 /// Sends viewer sizes to the thread that owns a terminal's render stream.
@@ -71,7 +74,8 @@ impl Backend {
         let (ui, ui_rx) = async_channel::unbounded();
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let slot: Arc<RwLock<Option<Client>>> = Arc::new(RwLock::new(None));
-        let backend = Self { config, slot, jobs, ui };
+        let backend =
+            Self { config, slot, jobs, ui, stopped: Arc::new(AtomicBool::new(false)) };
 
         let events = backend.clone();
         thread::Builder::new()
@@ -86,6 +90,18 @@ impl Backend {
             .expect("spawn command thread");
 
         (backend, ui_rx)
+    }
+
+    /// Ends the connection and the threads of a window that closed.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Ok(mut slot) = self.slot.write() {
+            *slot = None;
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 
     pub fn socket_path(&self) -> String {
@@ -112,13 +128,16 @@ impl Backend {
     }
 
     fn run_events(&self) {
-        loop {
+        while !self.is_stopped() {
             let error = match self.stream_session() {
                 Ok(()) => "sessionens hændelsesstrøm sluttede".to_owned(),
                 Err(error) => error.to_string(),
             };
             if let Ok(mut slot) = self.slot.write() {
                 *slot = None;
+            }
+            if self.is_stopped() {
+                return;
             }
             self.emit(UiEvent::Disconnected(error));
             thread::sleep(Duration::from_secs(2));
@@ -131,7 +150,12 @@ impl Backend {
         if let Ok(mut slot) = self.slot.write() {
             *slot = Some(client);
         }
-        while let Some(item) = stream.recv()? {
+        while !self.is_stopped() {
+            let item = match stream.next_timeout(Duration::from_millis(500))? {
+                StreamPoll::Item(item) => item,
+                StreamPoll::TimedOut => continue,
+                StreamPoll::End => break,
+            };
             match item.value {
                 SessionEvent::Snapshot(event) => {
                     self.emit(UiEvent::Connected(Box::new(event.snapshot)));
@@ -144,7 +168,12 @@ impl Backend {
     }
 
     fn run_commands(&self, jobs: &mpsc::Receiver<Job>) {
-        while let Ok(job) = jobs.recv() {
+        while !self.is_stopped() {
+            let job = match jobs.recv_timeout(Duration::from_millis(500)) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
             let Some(client) = self.client() else {
                 continue;
             };

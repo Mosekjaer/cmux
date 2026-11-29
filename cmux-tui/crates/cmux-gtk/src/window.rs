@@ -28,6 +28,7 @@ mod preferences;
 /// The commands of the window: label, action name and default shortcut.
 /// The palette and the shortcut settings list them in this order.
 const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Nyt vindue", "new-window", "<Ctrl><Shift><Alt>n"),
     ("Nyt workspace", "new-workspace", "<Ctrl><Shift>n"),
     ("Åbn mappe som workspace", "open-folder", "<Ctrl><Shift>o"),
     ("Omdøb workspace", "rename-workspace", "<Ctrl><Shift>r"),
@@ -175,7 +176,7 @@ impl PanePath {
 }
 
 impl Window {
-    pub fn new(app: &adw::Application, backend: Backend) -> Self {
+    pub fn new(app: &adw::Application, backend: Backend, browser_provider: BrowserProvider) -> Self {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -219,6 +220,7 @@ impl Window {
         header.pack_start(&toggle);
         let menu = gio::Menu::new();
         let workspace_menu = gio::Menu::new();
+        workspace_menu.append(Some("Nyt vindue"), Some("app.new-window"));
         workspace_menu.append(Some("Nyt workspace"), Some("win.new-workspace"));
         workspace_menu.append(Some("Åbn mappe som workspace…"), Some("win.open-folder"));
         workspace_menu.append(Some("Omdøb workspace…"), Some("win.rename-workspace"));
@@ -326,9 +328,6 @@ impl Window {
             .content(&toasts)
             .build();
 
-        let reporter = backend.clone();
-        let provider =
-            BrowserProvider::start(backend.socket(), move |message| reporter.report(message));
         let this = Self {
             ui: Rc::new(Ui {
                 window,
@@ -355,7 +354,7 @@ impl Window {
                 follow_focus: false,
                 terminals: HashMap::new(),
                 browsers: HashMap::new(),
-                provider,
+                provider: browser_provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
                 dragged: None,
@@ -372,12 +371,21 @@ impl Window {
         this.install_actions(app);
         this.apply_theme();
         this.connect_search();
-        // Closing the window ends the browser provider's Chrome.
+        // A closed window gives up its attachments and its connection; the
+        // terminals live on in the session.
         let closing = this.clone();
-        app.connect_shutdown(move |_| {
-            if let Ok(state) = closing.state.try_borrow() {
-                state.provider.shutdown();
+        this.ui.window.connect_close_request(move |_| {
+            let mut state = closing.state.borrow_mut();
+            for view in state.terminals.values() {
+                view.release();
             }
+            for view in state.browsers.values() {
+                view.release();
+            }
+            state.terminals.clear();
+            state.browsers.clear();
+            state.backend.stop();
+            glib::Propagation::Proceed
         });
         this.connect_sidebar();
         this.connect_notifications(app);
@@ -502,6 +510,14 @@ impl Window {
             self.ui.window.add_action(&action);
             self.apply_accel(name);
         };
+        add(
+            "new-window",
+            Box::new(|w| {
+                if let Some(app) = w.ui.window.application() {
+                    app.activate_action("new-window", None);
+                }
+            }),
+        );
         add("new-workspace", Box::new(Window::new_workspace));
         add("split-right", Box::new(|w| w.split(Direction::Right)));
         add("split-down", Box::new(|w| w.split(Direction::Down)));
