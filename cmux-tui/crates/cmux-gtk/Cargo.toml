@@ -5,10 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
 publish.workspace = true
-description = "Tallymux: GTK4/libadwaita frontend for the cmux-tui session (Linux)"
+description = "Limux: GTK4/libadwaita frontend for the cmux-tui session (Linux)"
 
 [[bin]]
-name = "tallymux"
+name = "limux"
 path = "src/main.rs"
 
 [lints]

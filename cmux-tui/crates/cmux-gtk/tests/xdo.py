@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive a GTK window on an X display with XTEST, for UI smoke tests.
 
-Wayland lets no client inject input, so UI tests run Tallymux on Xvfb
+Wayland lets no client inject input, so UI tests run Limux on Xvfb
 (GDK_BACKEND=x11) and this script plays the keyboard and mouse.
 
 Usage: xdo.py <step>...   with DISPLAY set. Steps:

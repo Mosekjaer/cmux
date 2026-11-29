@@ -144,7 +144,7 @@ impl Tree {
 }
 
 /// The identity this install acknowledges notifications under.
-pub const CLIENT_ID: &str = "tallymux";
+pub const CLIENT_ID: &str = "limux";
 
 /// Read state is per client install: a notification stays unread here until
 /// this install acknowledged it, whatever other frontends have seen.

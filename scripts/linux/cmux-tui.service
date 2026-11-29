@@ -1,5 +1,5 @@
 [Unit]
-Description=cmux-tui session engine (terminals, layout and history for Tallymux)
+Description=cmux-tui session engine (terminals, layout and history for Limux)
 # Started with the graphical session so terminals inherit WAYLAND_DISPLAY and
 # the rest of the session environment that GNOME imports into the user manager.
 After=graphical-session.target

@@ -75,13 +75,13 @@ impl Backend {
 
         let events = backend.clone();
         thread::Builder::new()
-            .name("tallymux-events".into())
+            .name("limux-events".into())
             .spawn(move || events.run_events())
             .expect("spawn event thread");
 
         let commands = backend.clone();
         thread::Builder::new()
-            .name("tallymux-commands".into())
+            .name("limux-commands".into())
             .spawn(move || commands.run_commands(&jobs_rx))
             .expect("spawn command thread");
 
@@ -98,7 +98,7 @@ impl Backend {
 
     /// Reports a failure from a helper thread as a toast.
     pub fn report(&self, message: String) {
-        eprintln!("tallymux: {message}");
+        eprintln!("limux: {message}");
         self.emit(UiEvent::Failed(message));
     }
 
@@ -165,7 +165,7 @@ impl Backend {
         let backend = self.clone();
         let key = id.as_str().to_owned();
         thread::Builder::new()
-            .name("tallymux-terminal".into())
+            .name("limux-terminal".into())
             .spawn(move || {
                 let error = backend.stream_terminal(id, size, &sizes_rx).err();
                 backend.emit(UiEvent::TerminalEnded {
@@ -226,7 +226,7 @@ impl Backend {
         let backend = self.clone();
         let key = id.as_str().to_owned();
         thread::Builder::new()
-            .name("tallymux-browser-view".into())
+            .name("limux-browser-view".into())
             .spawn(move || {
                 let error = backend.stream_browser(id, size, &sizes_rx).err();
                 backend.emit(UiEvent::BrowserEnded {

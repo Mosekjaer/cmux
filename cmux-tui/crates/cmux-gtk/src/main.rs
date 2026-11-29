@@ -1,4 +1,4 @@
-//! Tallymux: a GTK4/libadwaita frontend for a cmux-tui session.
+//! Limux: a GTK4/libadwaita frontend for a cmux-tui session.
 //!
 //! The session (`cmux-tui server`) owns terminals, layout and history. This
 //! process only presents them, so closing the window never ends a terminal.
@@ -19,16 +19,16 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib, gsk};
 
-const APP_ID: &str = "com.mosekjaer.Tallymux";
+const APP_ID: &str = "com.mosekjaer.Limux";
 
 fn main() -> glib::ExitCode {
     // Tests run under their own id so they never talk to the user's window.
-    let app_id = std::env::var("TALLYMUX_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
+    let app_id = std::env::var("LIMUX_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
     let app = adw::Application::builder()
         .application_id(app_id)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    // One process owns the window; a second `tallymux [DIR]` hands its
+    // One process owns the window; a second `limux [DIR]` hands its
     // folders to it and exits.
     let window: Rc<RefCell<Option<window::Window>>> = Rc::new(RefCell::new(None));
     let on_activate = window.clone();
@@ -49,7 +49,7 @@ fn ensure_window(app: &adw::Application, slot: &Rc<RefCell<Option<window::Window
     if let Some(window) = slot.borrow().as_ref() {
         return window.clone();
     }
-    let session = std::env::var("TALLYMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
+    let session = std::env::var("LIMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
     let (backend, events) = backend::Backend::start(&session);
     let window = window::Window::new(app, backend);
 
@@ -60,14 +60,14 @@ fn ensure_window(app: &adw::Application, slot: &Rc<RefCell<Option<window::Window
         }
     });
 
-    if let Ok(spec) = std::env::var("TALLYMUX_SNAPSHOT") {
+    if let Ok(spec) = std::env::var("LIMUX_SNAPSHOT") {
         schedule_snapshot(app, window.widget(), &spec);
     }
     *slot.borrow_mut() = Some(window.clone());
     window
 }
 
-/// Development aid: `TALLYMUX_SNAPSHOT=<path>[,<ms>]` renders the window to a
+/// Development aid: `LIMUX_SNAPSHOT=<path>[,<ms>]` renders the window to a
 /// PNG after the delay and quits. Wayland gives a client no way to capture
 /// another window, so the application has to render its own evidence.
 fn schedule_snapshot(app: &adw::Application, window: &adw::ApplicationWindow, spec: &str) {

@@ -2,7 +2,7 @@
 //!
 //! The session shows browser tabs by streaming frames from a DevTools
 //! endpoint that some local process registers. Upstream's Chromium build is
-//! that process on other platforms; here Tallymux starts the installed
+//! that process on other platforms; here Limux starts the installed
 //! Chrome with its own profile and registers it, so agents automate exactly
 //! the tabs the user sees.
 //!
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 const CHROME_CANDIDATES: &[&str] =
     &["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
-const PROVIDER_ID: &str = "tallymux";
+const PROVIDER_ID: &str = "limux";
 
 /// Browser tabs the session currently has: tab id to the URL it should show.
 pub type BrowserTabs = BTreeMap<String, String>;
@@ -48,7 +48,7 @@ impl BrowserProvider {
     pub fn start(socket_path: PathBuf, report: impl Fn(String) + Send + 'static) -> Self {
         let (messages, inbox) = mpsc::channel::<Message>();
         thread::Builder::new()
-            .name("tallymux-browser".into())
+            .name("limux-browser".into())
             .spawn(move || {
                 let mut provider = Provider { socket_path, chrome: None, lease: None, targets: BTreeMap::new() };
                 let mut wanted = BrowserTabs::new();
@@ -207,7 +207,7 @@ fn profile_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("tallymux").join("chrome-profile")
+    base.join("limux").join("chrome-profile")
 }
 
 fn start_chrome() -> Result<Chrome, String> {

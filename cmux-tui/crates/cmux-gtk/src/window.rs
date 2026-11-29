@@ -146,7 +146,7 @@ impl Window {
         sidebar_view.add_top_bar(&sidebar_header);
         sidebar_view.set_content(Some(&sidebar_scroll));
 
-        let title = adw::WindowTitle::new("Tallymux", "");
+        let title = adw::WindowTitle::new("Limux", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
         let toggle = gtk::Button::builder()
             .icon_name("sidebar-show-symbolic")
@@ -243,7 +243,7 @@ impl Window {
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Tallymux")
+            .title("Limux")
             .default_width(1280)
             .default_height(800)
             .content(&toasts)
@@ -811,7 +811,7 @@ impl Window {
     fn restart_engine(&self) {
         // Only the default session belongs to the systemd unit. A window on
         // another session must not restart the user's engine.
-        let session = std::env::var("TALLYMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
+        let session = std::env::var("LIMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
         if session != "main" {
             self.ui.toasts.add_toast(adw::Toast::new(&format!(
                 "Sessionen \u{201c}{session}\u{201d} styres ikke af cmux-tui.service"
@@ -1228,7 +1228,7 @@ impl Window {
                 self.ui.title.set_subtitle(&cwd);
             }
             None => {
-                self.ui.title.set_title("Tallymux");
+                self.ui.title.set_title("Limux");
                 self.ui.title.set_subtitle("");
             }
         }

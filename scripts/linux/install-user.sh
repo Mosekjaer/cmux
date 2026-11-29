@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the built engine and Tallymux for the current user: binaries in
+# Installs the built engine and Limux for the current user: binaries in
 # ~/.local/bin, a desktop entry, an icon, and the engine as a systemd user
 # service. Run bootstrap.sh first. Re-running upgrades in place.
 set -euo pipefail
@@ -10,21 +10,21 @@ bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
-for binary in cmux-tui cmux-tui-hook tallymux; do
+for binary in cmux-tui cmux-tui-hook limux; do
   [ -x "$release/$binary" ] || { echo "missing $release/$binary; run bootstrap.sh" >&2; exit 1; }
 done
 
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$units"
 # install(1) replaces the file by rename, so a running engine keeps its old
 # binary until the service restarts.
-for binary in cmux-tui cmux-tui-hook tallymux; do
+for binary in cmux-tui cmux-tui-hook limux; do
   install -m 0755 "$release/$binary" "$bin/$binary"
 done
 # The engine's documentation and the agent skills call the CLI `cmux`.
 ln -sfn cmux-tui "$bin/cmux"
 
-install -m 0644 "$here/com.mosekjaer.Tallymux.desktop" "$data/applications/"
-install -m 0644 "$here/com.mosekjaer.Tallymux.svg" "$data/icons/hicolor/scalable/apps/"
+install -m 0644 "$here/com.mosekjaer.Limux.desktop" "$data/applications/"
+install -m 0644 "$here/com.mosekjaer.Limux.svg" "$data/icons/hicolor/scalable/apps/"
 install -m 0644 "$here/cmux-tui.service" "$units/cmux-tui.service"
 update-desktop-database "$data/applications" 2>/dev/null || true
 gtk-update-icon-cache -q -t "$data/icons/hicolor" 2>/dev/null || true

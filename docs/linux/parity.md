@@ -1,7 +1,7 @@
 # cmux on Linux: parity with the macOS app
 
 Status of each macOS feature on Linux, where the Linux side is the `cmux-tui`
-engine plus the Tallymux GTK frontend (`cmux-tui/crates/cmux-gtk`).
+engine plus the Limux GTK frontend (`cmux-tui/crates/cmux-gtk`).
 
 Measured on Ubuntu 26.04, GNOME on Wayland, x86_64, branch `linux-port`.
 "Evidence" names what was run. UI evidence comes from
@@ -23,12 +23,12 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | CLI | done | `cmux` is a symlink to `cmux-tui`; `cmux workspace list`, `cmux terminal <id> screen read` |
 | Engine test suite on this machine | partial | `cargo test -p cmux-pty -p ghostty-vt -p cmux-tui-core`: 1567 passed, 2 failed in `cmux-tui-core` (`killed_kitty_surface_cannot_block_the_next_terminal_reservation`, `journal_review_maintenance_diagnostic_hides_upstream_errors`); both pass when run alone, so they depend on load in the parallel run. The other crates' suites were not run |
 
-## Tallymux
+## Limux
 
 | macOS feature | Status | Evidence / gap |
 |---|---|---|
 | Workspaces in a sidebar | done | Ctrl+Shift+N creates one; rows show name, directory, unread count |
-| Open a folder as a workspace | done | `tallymux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
+| Open a folder as a workspace | done | `limux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
 | Rename and close workspace | partial | dialogs and actions exist (Ctrl+Shift+R, menu); not exercised by a UI test |
 | Reorder workspaces by drag | missing | |
 | Splits | done | Ctrl+Shift+D / E; keyboard focus moves to the new pane; new pane starts in the focused shell's directory |
@@ -44,8 +44,8 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Search in terminal | missing | |
 | Notification rings and panel | done | unread dot on tab, ring on pane, count on workspace row and header; Ctrl+Shift+J jumped to the terminal and cleared the count |
 | Desktop notifications | partial | sent through `GNotification` with a click action; not observed on the live desktop, since the tests run on Xvfb |
-| Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; no agent has reported state yet, see hooks below |
-| Agent hooks for Claude Code | missing | `cmux agent hook install claude` refuses: `~/.claude-5x/settings.json` is a symlink to `~/.claude/settings.json` |
+| Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; hooks now report, but the rows were not observed in the window with a running agent |
+| Agent hooks for Claude Code | done | `env -u CLAUDE_CONFIG_DIR cmux agent hook install claude` wrote `~/.claude/settings.json`, which the `~/.claude-5x` profile shares through a symlink; `claude -p` in an engine terminal produced the notification "Claude finished". Outside an engine terminal the command is a no-op, except inside tmux, where it starts the installed helper |
 | Browser panes | done | Ctrl+Shift+L, typed `example.com`, the page rendered in the pane through headless Google Chrome leased with `register-browser-provider` |
 | Browser input | partial | pointer, wheel, key and text are sent; only address-bar navigation was verified |
 | Browser automation for agents | partial | the engine owns the pages, so its browser operations apply; not exercised with an agent |

@@ -69,7 +69,7 @@ fn path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("tallymux").join("settings.json")
+    base.join("limux").join("settings.json")
 }
 
 #[cfg(test)]

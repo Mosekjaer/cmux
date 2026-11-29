@@ -11,7 +11,7 @@ Fase 0 og 1 er færdige, og M1 til M4 er delvist bygget. Den målte status pr. f
 | Del | Status |
 |---|---|
 | Fase 0: toolchain, motor bygget fra forken | Færdig. `cmux-tui` bygger og kører; motorens egen testsuite er ikke kørt på maskinen |
-| Fase 1: motor som `systemd --user`, installer, `.desktop` | Færdig. Claude Code-hooks mangler, se risici |
+| Fase 1: motor som `systemd --user`, installer, `.desktop` | Færdig. Claude Code-hooks installeret i `~/.claude/settings.json` |
 | M1: vindue og terminal | Færdig |
 | M2: splits, faner, daglig brug | Det meste. Mangler omdøbning og træk af faner, søgning, flere vinduer, bracketed paste |
 | M3: notifikationer, palet, indstillinger | Notifikationer og kommandopalet færdige. Indstillingsvindue og SSH-dialog mangler |
@@ -227,12 +227,12 @@ Første version tegner med Pango og cairo i en `GtkDrawingArea`. Bliver scroll-h
 Motoren viser browser-ruder ved at streame frames fra en CDP-udbyder og tage mus og taster retur. `cmux-gtk` starter Chrome headless med remote debugging og melder den til med `register-browser-provider`. Det er afprøvet: en fane med `example.com` vises i ruden. Så ejer motoren browseren, og agenternes browser-automation virker på præcis de faner, man ser. En indlejret WebKitGTK-visning ville være usynlig for motoren og dermed for agenterne. WebKitGTK bruges kun til de lokale HTML-visninger (`webviews/` til diff, `agent-chat/`).
 ```
 
-```callout decision Eget navn: Tallymux
-Appen hedder "Tallymux" med app-id `com.mosekjaer.Tallymux`, så den ikke forveksles med upstreams cmux i app-oversigten, i notifikationer eller i fejlrapporter. Binæren hedder `tallymux`. Motoren og dens CLI beholder navnet `cmux-tui`, og crate-mappen hedder fortsat `cmux-gtk`, så merges fra upstream ikke rammer omdøbte stier. Navnet står ét sted (`APP_ID` og `APP_NAME` i `main.rs`) og `.desktop`-filen.
+```callout decision Eget navn: Limux
+Appen hedder "Limux" med app-id `com.mosekjaer.Limux`, så den ikke forveksles med upstreams cmux i app-oversigten, i notifikationer eller i fejlrapporter. Binæren hedder `limux`. Motoren og dens CLI beholder navnet `cmux-tui`, og crate-mappen hedder fortsat `cmux-gtk`, så merges fra upstream ikke rammer omdøbte stier. Navnet står ét sted (`APP_ID` og `APP_NAME` i `main.rs`) og `.desktop`-filen.
 ```
 
 ```callout decision Browser-ruder bruger den installerede Google Chrome
-Udbyderen starter `/usr/bin/google-chrome` med egen profilmappe under `~/.local/share/tallymux/chrome-profile`, så den ikke deler cookies eller faner med den daglige browser. Der installeres ingen separat Chromium.
+Udbyderen starter `/usr/bin/google-chrome` med egen profilmappe under `~/.local/share/limux/chrome-profile`, så den ikke deler cookies eller faner med den daglige browser. Der installeres ingen separat Chromium.
 ```
 
 ```callout decision cmux-tui er CLI'en; en shim dækker macOS-verberne
@@ -277,7 +277,7 @@ Kolonnen "Arbejde" er vurderet ud fra kildekoden; intet er kørt endnu. Fase 0 e
 + scripts/linux/install-user.sh                               # binærer til ~/.local/bin, .desktop, ikon, systemd-unit
 + scripts/linux/cmux-tui.service                              # systemd --user, headless motor
 + scripts/linux/cmux                                          # shim: macOS-CLI-verber -> cmux-tui
-+ scripts/linux/com.mosekjaer.Tallymux.desktop                # app-oversigt, "Åbn mappe i Tallymux"
++ scripts/linux/com.mosekjaer.Limux.desktop                # app-oversigt, "Åbn mappe i Limux"
 + cmux-tui/crates/cmux-gtk/Cargo.toml                         # gtk4, libadwaita, webkit6, cmux-sdk, nucleo
 + cmux-tui/crates/cmux-gtk/src/main.rs                        # AdwApplication, enkeltinstans, D-Bus-aktivering
 + cmux-tui/crates/cmux-gtk/src/client.rs                      # forbindelse, identify, subscribe, genforbindelse
@@ -421,7 +421,7 @@ flowchart LR
 - [x] `scripts/linux/bootstrap.sh` og `install-user.sh`
 - [x] `cmux-tui.service` som `systemd --user`
 - [ ] `scripts/linux/cmux`-shim for de verber, `skills/` og hooks bruger
-- [ ] Claude Code-hooks sat op efter `cmux-tui/docs/agent-hooks.md`; Linux-udgave af `cmux-claude-wrapper`
+- [x] Claude Code-hooks sat op med `cmux agent hook install claude` (wrapperen `cmux-claude-wrapper` er ikke bygget)
 - [ ] Verifikation: efter genstart er `systemctl --user is-active cmux-tui` "active", og en hook fra Claude Code giver en notifikationspost i `cmux-tui list-agents`
 ```
 
@@ -482,10 +482,6 @@ flowchart LR
 `spec/frontends.md` kalder protokol v12 en privat frontend-grænseflade, og upstream committer dagligt. En merge fra upstream kan ændre events, som `cmux-gtk` bygger på. Modtræk: brug `cmux-sdk` frem for håndskrevet JSON, kør frontend-testene efter hver merge, og merge i små bidder.
 ```
 
-```callout risk Claude Code-hooks kan ikke installeres automatisk
-`cmux agent hook install claude` nægter at skrive, fordi `~/.claude-5x/settings.json` er et symlink til `~/.claude/settings.json`. Uden hooks melder Claude Code ikke "venter på svar" til motoren, og notifikationsringene bliver kun udløst af `cmux notification create`. Løsningen er en beslutning om, hvor hook-linjerne skal bo, se åbne spørgsmål.
-```
-
 ```callout risk Tegnehastighed med Pango
 Et layout pr. række er enkelt, men fuldskærms-scroll i en stor rude kan blive langsomt i forhold til Ghosttys GPU-renderer. Måles i M1 med `cat` af en stor fil. Falder det under 60 billeder i sekundet i en rude på 200×60 celler, skiftes tegnelaget til glyf-atlas i `GtkGLArea`.
 ```
@@ -513,16 +509,8 @@ Repoet er GPL-3.0-or-later (BUSL-1.1 for serverdelene). `cmux-gtk` bliver GPL-3.
 ## Åbne spørgsmål
 
 ```questions
-- `~/.claude-5x/settings.json` er et symlink til `~/.claude/settings.json`, så `cmux agent hook install claude` nægter at skrive. Hvor skal cmux-hooks til Claude Code bo?
-  - Skriv dem i `~/.claude/settings.json` (gælder alle profiler)
-  - Jeg tilføjer dem selv
-  - Drop hooks; brug kun `cmux notification create`
-- Appen hedder "Tallymux" som arbejdsnavn. Skal den hedde noget andet?
-  - Behold Tallymux
-  - Andet navn
-- Hvad skal bygges først af det, der mangler?
-  - Indstillinger (font, tema, genveje)
-  - Diff-viser og agent-chat (WebKitGTK-rude)
-  - Fane-håndtering (omdøb, træk, luk-knap) og søgning i terminal
-  - SSH/remote-dialog
+- Limux kan starte Claude under en valgt konto pr. workspace (profilmappe via `CLAUDE_CONFIG_DIR`). Hvordan skal kontoen vælges?
+  - Pr. workspace, med en standardkonto i indstillinger
+  - Pr. terminal, valgt når agenten startes
+  - Kun en global standardkonto
 ```

@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Tallymux
+Name=Limux
 GenericName=Terminal
 Comment=Terminal med workspaces, splits og agent-notifikationer
-Exec=tallymux %F
+Exec=limux %F
 MimeType=inode/directory;
-Icon=com.mosekjaer.Tallymux
+Icon=com.mosekjaer.Limux
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;agent;cmux;
 StartupNotify=true
-StartupWMClass=com.mosekjaer.Tallymux
+StartupWMClass=com.mosekjaer.Limux

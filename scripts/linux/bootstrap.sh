@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the cmux-tui engine and the Tallymux GTK frontend on Linux.
+# Builds the cmux-tui engine and the Limux GTK frontend on Linux.
 #
 # One-time system packages (needs sudo, not run from here):
 #   sudo apt install clang libclang-dev libsqlite3-dev \
@@ -35,4 +35,4 @@ while read -r url; do
 done < "$root/ghostty/build.zig.zon.txt"
 
 cargo build --release --manifest-path "$root/cmux-tui/Cargo.toml" -p cmux-tui -p cmux-gtk
-echo "built: $root/cmux-tui/target/release/{cmux-tui,cmux-tui-hook,tallymux}"
+echo "built: $root/cmux-tui/target/release/{cmux-tui,cmux-tui-hook,limux}"
