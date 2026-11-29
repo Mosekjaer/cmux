@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, SplitOptions,
-    TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
+    Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
+    SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
 
@@ -51,6 +51,10 @@ struct State {
     focused_terminal: Option<String>,
     sidebar_signature: String,
     content_signature: String,
+    /// The active pane the session last reported for the shown screen. A
+    /// change means the session moved focus (a split, a focus command), and
+    /// keyboard focus follows it.
+    active_pane: Option<String>,
 }
 
 #[derive(Clone)]
@@ -123,6 +127,27 @@ impl Window {
             .action_name("win.toggle-sidebar")
             .build();
         header.pack_start(&toggle);
+        let menu = gio::Menu::new();
+        let workspace_menu = gio::Menu::new();
+        workspace_menu.append(Some("Nyt workspace"), Some("win.new-workspace"));
+        workspace_menu.append(Some("Omdøb workspace…"), Some("win.rename-workspace"));
+        workspace_menu.append(Some("Luk workspace…"), Some("win.close-workspace"));
+        menu.append_section(None, &workspace_menu);
+        let pane_menu = gio::Menu::new();
+        pane_menu.append(Some("Split højre"), Some("win.split-right"));
+        pane_menu.append(Some("Split ned"), Some("win.split-down"));
+        pane_menu.append(Some("Ny fane"), Some("win.new-tab"));
+        pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
+        menu.append_section(None, &pane_menu);
+        let engine_menu = gio::Menu::new();
+        engine_menu.append(Some("Genstart motoren"), Some("win.restart-engine"));
+        menu.append_section(None, &engine_menu);
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Menu")
+            .menu_model(&menu)
+            .build();
+        header.pack_end(&menu_button);
         let unread = gtk::Label::builder().css_classes(["tm-unread"]).visible(false).build();
         header.pack_end(&unread);
 
@@ -161,6 +186,7 @@ impl Window {
                 focused_terminal: None,
                 sidebar_signature: String::new(),
                 content_signature: String::from("\u{0}"),
+                active_pane: None,
             })),
             building: Rc::new(Cell::new(false)),
         };
@@ -247,6 +273,20 @@ impl Window {
         add("new-tab", "<Ctrl><Shift>t", Box::new(Window::new_tab));
         add("close-tab", "<Ctrl><Shift>w", Box::new(Window::close_tab));
         add("paste", "<Ctrl><Shift>v", Box::new(Window::paste));
+        add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
+        add("focus-left", "<Ctrl><Shift>Left", Box::new(|w| w.focus_direction(Direction::Left)));
+        add("focus-right", "<Ctrl><Shift>Right", Box::new(|w| w.focus_direction(Direction::Right)));
+        add("focus-up", "<Ctrl><Shift>Up", Box::new(|w| w.focus_direction(Direction::Up)));
+        add("focus-down", "<Ctrl><Shift>Down", Box::new(|w| w.focus_direction(Direction::Down)));
+        add("rename-workspace", "<Ctrl><Shift>r", Box::new(Window::rename_workspace));
+        add("close-workspace", "", Box::new(Window::close_workspace));
+        for index in 1..=9usize {
+            add(
+                &format!("workspace-{index}"),
+                &format!("<Alt>{index}"),
+                Box::new(move |w| w.select_workspace_at(index - 1)),
+            );
+        }
         add(
             "toggle-sidebar",
             "<Ctrl><Shift>b",
@@ -304,8 +344,20 @@ impl Window {
         })
     }
 
+    /// The grid of the focused terminal, used to start new shells close to
+    /// their final size instead of at 80x24 followed by a reflow.
+    fn focused_size(&self) -> Option<Size> {
+        let state = self.state.borrow();
+        let view = state.terminals.get(state.focused_terminal.as_deref()?)?;
+        Some(view.size()).filter(|size| size.cols >= 2 && size.rows >= 1)
+    }
+
     fn split(&self, direction: Direction) {
         let Some(path) = self.current_pane() else { return };
+        let size = self.focused_size().map(|size| match direction {
+            Direction::Left | Direction::Right => Size { cols: (size.cols / 2).max(2), ..size },
+            Direction::Up | Direction::Down => Size { rows: (size.rows / 2).max(1), ..size },
+        });
         self.state.borrow().backend.run(move |client| {
             path.handle(client)
                 .split(SplitOptions {
@@ -313,11 +365,96 @@ impl Window {
                     ratio: None,
                     viewport_width: None,
                     cwd: None,
-                    size: None,
+                    size,
                     correlation_key: None,
                 })
                 .map(drop)
         });
+    }
+
+    fn focus_direction(&self, direction: Direction) {
+        let Some(path) = self.current_pane() else { return };
+        self.state
+            .borrow()
+            .backend
+            .run(move |client| path.handle(client).focus_direction(direction).map(drop));
+    }
+
+    fn copy(&self) {
+        let state = self.state.borrow();
+        let text = state
+            .focused_terminal
+            .as_deref()
+            .and_then(|id| state.terminals.get(id))
+            .and_then(TerminalView::selection_text);
+        if let Some(text) = text {
+            self.ui.window.clipboard().set_text(&text);
+        }
+    }
+
+    fn select_workspace_at(&self, index: usize) {
+        let mut state = self.state.borrow_mut();
+        let Some(id) =
+            state.tree.workspaces_sorted().get(index).map(|w| w.id.as_str().to_owned())
+        else {
+            return;
+        };
+        state.selected = Some(id);
+        state.follow_focus = false;
+        drop(state);
+        self.refresh();
+    }
+
+    fn selected_workspace(&self) -> Option<(WorkspaceId, String)> {
+        let state = self.state.borrow();
+        let workspace = state.tree.workspaces.get(state.selected.as_deref()?)?;
+        Some((workspace.id.clone(), workspace.name.clone()))
+    }
+
+    fn rename_workspace(&self) {
+        let Some((id, name)) = self.selected_workspace() else { return };
+        let entry = gtk::Entry::builder().text(&name).activates_default(true).build();
+        let dialog = adw::AlertDialog::builder()
+            .heading("Omdøb workspace")
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("rename")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("rename", "Omdøb")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        let backend = self.state.borrow().backend.clone();
+        dialog.connect_response(None, move |_, response| {
+            let name = entry.text().trim().to_owned();
+            if response != "rename" || name.is_empty() {
+                return;
+            }
+            let id = id.clone();
+            backend.run(move |client| {
+                client.current_session().workspace(id).rename(name).map(drop)
+            });
+        });
+        dialog.present(Some(&self.ui.window));
+    }
+
+    fn close_workspace(&self) {
+        let Some((id, name)) = self.selected_workspace() else { return };
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Luk workspace \u{201c}{name}\u{201d}?"))
+            .body("Alle terminaler i workspacet afsluttes.")
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("close", "Luk workspace")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        let backend = self.state.borrow().backend.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response != "close" {
+                return;
+            }
+            let id = id.clone();
+            backend.run(move |client| client.current_session().workspace(id).close().map(drop));
+        });
+        dialog.present(Some(&self.ui.window));
     }
 
     fn new_tab(&self) {
@@ -326,8 +463,11 @@ impl Window {
     }
 
     fn new_tab_in(&self, path: PanePath) {
+        let size = self.focused_size();
         self.state.borrow().backend.run(move |client| {
-            path.handle(client).create_terminal(TerminalCreateOptions::default()).map(drop)
+            path.handle(client)
+                .create_terminal(TerminalCreateOptions { size, ..TerminalCreateOptions::default() })
+                .map(drop)
         });
     }
 
@@ -514,16 +654,53 @@ impl Window {
                 labels.push('\u{1}');
             }
         }
-        let signature = format!("{:?}|{labels}", screen.layout);
+        // Ratios are left out: dragging a divider reports its ratio to the
+        // session, and that echo must not rebuild the layout under the drag.
+        let signature = format!(
+            "{}|{}|{labels}",
+            screen.id.as_str(),
+            layout_shape(&screen.layout.root)
+        );
+        let active_pane = screen.layout.active_pane_id.as_str().to_owned();
+        let active_changed = state.active_pane.as_deref() != Some(active_pane.as_str());
         if signature == state.content_signature {
+            let target = active_changed
+                .then(|| state.tree.tabs_of_pane(&active_pane))
+                .and_then(|tabs| {
+                    let tab = tabs.iter().find(|tab| tab.focused).or(tabs.first())?;
+                    match &tab.content_id {
+                        TabContentId::Terminal(id) => state.terminals.get(id.as_str()).cloned(),
+                        TabContentId::Browser(_) => None,
+                    }
+                });
+            drop(state);
+            if active_changed {
+                self.state.borrow_mut().active_pane = Some(active_pane);
+            }
+            if let Some(view) = target {
+                view.area.grab_focus();
+            }
             return;
         }
+        let focus_active = active_changed
+            .then(|| state.tree.tabs_of_pane(&active_pane))
+            .and_then(|tabs| {
+                let tab = tabs.iter().find(|tab| tab.focused).or(tabs.first())?;
+                match &tab.content_id {
+                    TabContentId::Terminal(id) => Some(id.as_str().to_owned()),
+                    TabContentId::Browser(_) => None,
+                }
+            });
         let layout = screen.layout.clone();
         let workspace = screen.workspace_id.clone();
         let screen_id = screen.id.clone();
-        let focus_target = state.focused_terminal.clone();
+        let focus_target = focus_active.or_else(|| state.focused_terminal.clone());
         drop(state);
-        self.state.borrow_mut().content_signature = signature;
+        {
+            let mut state = self.state.borrow_mut();
+            state.content_signature = signature;
+            state.active_pane = Some(active_pane);
+        }
 
         // Cached terminal widgets move into the new tree, so the old tree
         // must let go of them first.
@@ -585,21 +762,41 @@ impl Window {
                 // The ratio needs the allocated size, which exists only once
                 // the divider has been laid out.
                 let ratio = split.ratio.clamp(0.05, 0.95);
-                let placed = Cell::new(false);
+                let placed = Rc::new(Cell::new(false));
+                let placed_by_tick = placed.clone();
                 paned.add_tick_callback(move |paned, _| {
-                    let extent = if paned.orientation() == gtk::Orientation::Horizontal {
-                        paned.width()
-                    } else {
-                        paned.height()
-                    };
+                    let extent = paned_extent(paned);
                     if extent <= 0 {
                         return glib::ControlFlow::Continue;
                     }
-                    if !placed.replace(true) {
-                        paned.set_position((f64::from(extent) * ratio).round() as i32);
-                    }
+                    paned.set_position((f64::from(extent) * ratio).round() as i32);
+                    placed_by_tick.set(true);
                     glib::ControlFlow::Break
                 });
+                // A divider the user moved is stored in the session, so the
+                // layout survives a restart and other clients see it.
+                if let Some(pane) = first_pane(&split.first) {
+                    let path = PanePath {
+                        workspace: workspace.clone(),
+                        screen: screen.clone(),
+                        pane,
+                    };
+                    let split_id = split.split_id.clone();
+                    let this = self.clone();
+                    let reported = Cell::new(ratio);
+                    paned.connect_position_notify(move |paned| {
+                        let extent = paned_extent(paned);
+                        if !placed.get() || extent <= 0 {
+                            return;
+                        }
+                        let ratio = (f64::from(paned.position()) / f64::from(extent)).clamp(0.05, 0.95);
+                        if (ratio - reported.get()).abs() < 0.005 {
+                            return;
+                        }
+                        reported.set(ratio);
+                        this.report_ratio(path.clone(), split_id.clone(), ratio);
+                    });
+                }
                 paned.upcast()
             }
             LayoutNode::Stack(stack) => {
@@ -691,17 +888,44 @@ impl Window {
         pane.upcast()
     }
 
+    fn report_ratio(&self, path: PanePath, split_id: SplitId, ratio: f64) {
+        let Ok(state) = self.state.try_borrow() else { return };
+        state.backend.run(move |client| {
+            path.handle(client).set_split_ratio(SplitRatioOptions { split_id, ratio }).map(drop)
+        });
+    }
+
+    /// Tells the session which pane the user is in, so `current` selectors
+    /// and directional focus start from the pane that has the keyboard.
+    fn report_focus(&self, terminal: &str) {
+        let Ok(mut state) = self.state.try_borrow_mut() else { return };
+        state.focused_terminal = Some(terminal.to_owned());
+        if self.building.get() {
+            return;
+        }
+        let tree = &state.tree;
+        let Some(tab) = tree.tab_of_terminal(terminal) else { return };
+        let Some(pane) = tree.panes.get(tab.pane_id.as_str()) else { return };
+        let Some(screen) = tree.screens.get(pane.screen_id.as_str()) else { return };
+        if screen.layout.active_pane_id == pane.id {
+            return;
+        }
+        let path = PanePath {
+            workspace: screen.workspace_id.clone(),
+            screen: screen.id.clone(),
+            pane: pane.id.clone(),
+        };
+        state.active_pane = Some(pane.id.as_str().to_owned());
+        state.backend.run(move |client| path.handle(client).focus().map(drop));
+    }
+
     fn terminal_view(&self, id: &cmux::TerminalId) -> TerminalView {
         let key = id.as_str().to_owned();
         if let Some(view) = self.state.borrow().terminals.get(&key) {
             return view.clone();
         }
         let this = self.clone();
-        let on_focus: Rc<dyn Fn(&str)> = Rc::new(move |terminal: &str| {
-            if let Ok(mut state) = this.state.try_borrow_mut() {
-                state.focused_terminal = Some(terminal.to_owned());
-            }
-        });
+        let on_focus: Rc<dyn Fn(&str)> = Rc::new(move |terminal: &str| this.report_focus(terminal));
         let backend = self.state.borrow().backend.clone();
         let view = TerminalView::new(&backend, id.clone(), on_focus);
         self.state.borrow_mut().terminals.insert(key, view.clone());
@@ -746,6 +970,47 @@ impl Window {
             .child(&button)
             .build()
             .upcast()
+    }
+}
+
+fn paned_extent(paned: &gtk::Paned) -> i32 {
+    if paned.orientation() == gtk::Orientation::Horizontal { paned.width() } else { paned.height() }
+}
+
+fn first_pane(node: &LayoutNode) -> Option<PaneId> {
+    match node {
+        LayoutNode::Leaf(leaf) => Some(leaf.pane_id.clone()),
+        LayoutNode::Split(split) => first_pane(&split.first),
+        LayoutNode::Stack(stack) => Some(stack.expanded_pane_id.clone()),
+        LayoutNode::Viewport(viewport) => viewport.columns.first().and_then(|c| first_pane(&c.root)),
+    }
+}
+
+/// The structure of a layout without its ratios and widths.
+fn layout_shape(node: &LayoutNode) -> String {
+    match node {
+        LayoutNode::Leaf(leaf) => format!(
+            "L({};{:?};{:?})",
+            leaf.pane_id.as_str(),
+            leaf.tab_ids.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            leaf.active_tab_id.as_ref().map(|id| id.as_str())
+        ),
+        LayoutNode::Split(split) => format!(
+            "S({};{:?};{};{})",
+            split.split_id.as_str(),
+            split.direction,
+            layout_shape(&split.first),
+            layout_shape(&split.second)
+        ),
+        LayoutNode::Stack(stack) => format!(
+            "K({:?};{})",
+            stack.pane_ids.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            stack.expanded_pane_id.as_str()
+        ),
+        LayoutNode::Viewport(viewport) => format!(
+            "V({})",
+            viewport.columns.iter().map(|c| layout_shape(&c.root)).collect::<Vec<_>>().join(",")
+        ),
     }
 }
 

@@ -8,11 +8,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cmux::{
-    InputModifier, RenderCursor, RenderCursorStyle, RenderRow, RenderRun, RenderUnderline,
-    ScrollOptions, Size, TerminalAttachmentItem, TerminalId, TerminalKeysOptions,
+    InputModifier, MouseButton, RenderCursor, RenderCursorStyle, RenderRow, RenderRun,
+    RenderUnderline, Size, TerminalAttachmentItem, TerminalId, TerminalKeysOptions,
+    TerminalMouseKind, TerminalMouseOptions,
 };
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib, pango};
+use gtk::{cairo, gdk, gio, glib, pango};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -40,6 +41,9 @@ struct State {
     cell_height: f64,
     font: pango::FontDescription,
     ended: Option<String>,
+    /// Anchor and head of the local text selection, as (column, row) cells.
+    selection: Option<((usize, usize), (usize, usize))>,
+    pointer: (f64, f64),
 }
 
 #[derive(Clone)]
@@ -73,6 +77,8 @@ impl TerminalView {
             cell_height,
             font,
             ended: None,
+            selection: None,
+            pointer: (0.0, 0.0),
         }));
         let view = Self { area, state };
         view.connect_draw();
@@ -115,6 +121,27 @@ impl TerminalView {
         }
         drop(state);
         self.area.queue_draw();
+    }
+
+    /// The grid this view currently asks the session for.
+    pub fn size(&self) -> Size {
+        self.state.borrow().size
+    }
+
+    /// The selected text, lines joined with newlines, or `None` without a selection.
+    pub fn selection_text(&self) -> Option<String> {
+        let state = self.state.borrow();
+        let (start, end) = ordered(state.selection?);
+        let mut lines = Vec::new();
+        for row in start.1..=end.1 {
+            let cells = row_cells(state.rows.get(row).map_or(&[][..], Vec::as_slice));
+            let from = if row == start.1 { start.0 } else { 0 };
+            let to = if row == end.1 { end.0 + 1 } else { cells.len() };
+            let line: String =
+                cells.iter().skip(from).take(to.saturating_sub(from)).map(String::as_str).collect();
+            lines.push(line.trim_end().to_owned());
+        }
+        Some(lines.join("\n")).filter(|text| !text.is_empty())
     }
 
     pub fn ended(&self, error: Option<String>) {
@@ -233,27 +260,91 @@ impl TerminalView {
         });
         self.area.add_controller(focus_controller);
 
-        let click = gtk::GestureClick::new();
-        let area = self.area.clone();
-        click.connect_pressed(move |_, _, _, _| {
-            area.grab_focus();
+        let motion = gtk::EventControllerMotion::new();
+        let state = self.state.clone();
+        motion.connect_motion(move |_, x, y| {
+            state.borrow_mut().pointer = (x, y);
         });
-        self.area.add_controller(click);
+        self.area.add_controller(motion);
+
+        // A drag selects text locally; a press without movement is a click
+        // for the program in the terminal (htop, vim with mouse support).
+        let drag = gtk::GestureDrag::builder().button(gdk::BUTTON_PRIMARY).build();
+        let area = self.area.clone();
+        let state = self.state.clone();
+        drag.connect_drag_begin(move |_, x, y| {
+            area.grab_focus();
+            let mut state = state.borrow_mut();
+            let cell = state.cell_at(x, y);
+            state.selection = Some((cell, cell));
+            area.queue_draw();
+        });
+        let area = self.area.clone();
+        let state = self.state.clone();
+        drag.connect_drag_update(move |gesture, dx, dy| {
+            let Some((x, y)) = gesture.start_point() else { return };
+            let mut state = state.borrow_mut();
+            let head = state.cell_at(x + dx, y + dy);
+            if let Some(selection) = state.selection.as_mut() {
+                selection.1 = head;
+            }
+            area.queue_draw();
+        });
+        let area = self.area.clone();
+        let state = self.state.clone();
+        drag.connect_drag_end(move |gesture, _, _| {
+            let mut state = state.borrow_mut();
+            let Some((anchor, head)) = state.selection else { return };
+            if anchor != head {
+                return;
+            }
+            state.selection = None;
+            area.queue_draw();
+            let modifiers = input_modifiers(gesture.current_event_state());
+            state.send_mouse(TerminalMouseKind::Down, anchor, Some(MouseButton::Left), None, &modifiers);
+            state.send_mouse(TerminalMouseKind::Up, anchor, Some(MouseButton::Left), None, &modifiers);
+        });
+        self.area.add_controller(drag);
+
+        let menu = gio::Menu::new();
+        let clipboard = gio::Menu::new();
+        clipboard.append(Some("Kopiér"), Some("win.copy"));
+        clipboard.append(Some("Indsæt"), Some("win.paste"));
+        menu.append_section(None, &clipboard);
+        let layout = gio::Menu::new();
+        layout.append(Some("Split højre"), Some("win.split-right"));
+        layout.append(Some("Split ned"), Some("win.split-down"));
+        layout.append(Some("Ny fane"), Some("win.new-tab"));
+        layout.append(Some("Luk fane"), Some("win.close-tab"));
+        menu.append_section(None, &layout);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(&self.area);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let secondary = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let area = self.area.clone();
+        secondary.connect_pressed(move |_, _, x, y| {
+            area.grab_focus();
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.popup();
+        });
+        self.area.add_controller(secondary);
 
         let scroll = gtk::EventControllerScroll::new(
             gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
         );
         let state = self.state.clone();
-        scroll.connect_scroll(move |_, _, dy| {
+        scroll.connect_scroll(move |controller, _, dy| {
             let delta_rows = (dy * 3.0).round() as i32;
             if delta_rows == 0 {
                 return glib::Propagation::Proceed;
             }
             let state = state.borrow();
-            let id = state.id.clone();
-            state.backend.run(move |client| {
-                client.current_session().terminal(id).scroll(ScrollOptions { delta_rows }).map(drop)
-            });
+            let cell = state.cell_at(state.pointer.0, state.pointer.1);
+            let modifiers = input_modifiers(controller.current_event_state());
+            // The session decides what a wheel means for this terminal: a
+            // report to a mouse-aware program, or scrolling its history.
+            state.send_mouse(TerminalMouseKind::Wheel, cell, None, Some(delta_rows), &modifiers);
             glib::Propagation::Stop
         });
         self.area.add_controller(scroll);
@@ -261,6 +352,36 @@ impl TerminalView {
 }
 
 impl State {
+    fn cell_at(&self, x: f64, y: f64) -> (usize, usize) {
+        let max_col = usize::from(self.size.cols).saturating_sub(1);
+        let max_row = usize::from(self.size.rows).saturating_sub(1);
+        let col = ((x - PADDING) / self.cell_width).floor().max(0.0) as usize;
+        let row = ((y - PADDING) / self.cell_height).floor().max(0.0) as usize;
+        (col.min(max_col), row.min(max_row))
+    }
+
+    fn send_mouse(
+        &self,
+        kind: TerminalMouseKind,
+        cell: (usize, usize),
+        button: Option<MouseButton>,
+        delta_rows: Option<i32>,
+        modifiers: &[InputModifier],
+    ) {
+        let id = self.id.clone();
+        let options = TerminalMouseOptions {
+            kind,
+            row: cell.1 as u16,
+            column: cell.0 as u16,
+            button,
+            delta_rows,
+            modifiers: modifiers.to_vec(),
+        };
+        self.backend.run(move |client| {
+            client.current_session().terminal(id).mouse(options).map(drop)
+        });
+    }
+
     fn put_rows(&mut self, rows: Vec<RenderRow>) {
         for row in rows {
             if let Some(slot) = self.rows.get_mut(usize::from(row.row)) {
@@ -290,6 +411,27 @@ fn parse_color(value: &str) -> Option<Rgb> {
         u8::from_str_radix(hex.get(index..index + 2)?, 16).ok().map(|v| f64::from(v) / 255.0)
     };
     Some((channel(0)?, channel(2)?, channel(4)?))
+}
+
+/// Selection endpoints in reading order.
+fn ordered((a, b): ((usize, usize), (usize, usize))) -> ((usize, usize), (usize, usize)) {
+    if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) }
+}
+
+/// One string per grid column. A wide grapheme owns its first column and
+/// leaves the following ones empty, so columns index the grid directly.
+fn row_cells(runs: &[RenderRun]) -> Vec<String> {
+    let mut cells = Vec::new();
+    for run in runs {
+        let target = cells.len() + run_columns(run);
+        for grapheme in run.text.graphemes(true) {
+            let width = UnicodeWidthStr::width(grapheme).max(1);
+            cells.push(grapheme.to_owned());
+            cells.extend(std::iter::repeat_n(String::new(), width - 1));
+        }
+        cells.resize(target, String::new());
+    }
+    cells
 }
 
 fn run_columns(run: &RenderRun) -> usize {
@@ -377,6 +519,22 @@ fn draw(
         }
     }
 
+    if let Some(selection) = state.selection.filter(|(anchor, head)| anchor != head) {
+        let (start, end) = ordered(selection);
+        cr.set_source_rgba(0.35, 0.55, 0.95, 0.35);
+        for row in start.1..=end.1 {
+            let from = if row == start.1 { start.0 } else { 0 };
+            let to = if row == end.1 { end.0 + 1 } else { usize::from(state.size.cols) };
+            cr.rectangle(
+                from as f64 * cell_width,
+                row as f64 * cell_height,
+                to.saturating_sub(from) as f64 * cell_width,
+                cell_height,
+            );
+        }
+        cr.fill()?;
+    }
+
     if let Some(cursor) = state.cursor.as_ref().filter(|cursor| cursor.visible) {
         let color = cursor.color.as_ref().and_then(|c| parse_color(c.as_str())).unwrap_or(state.fg);
         let x = f64::from(cursor.x) * cell_width;
@@ -453,8 +611,7 @@ fn draw_decorations(
 }
 
 /// Modifier names for pointer input, in the session's vocabulary.
-#[allow(dead_code)]
-pub fn input_modifiers(state: gdk::ModifierType) -> Vec<InputModifier> {
+fn input_modifiers(state: gdk::ModifierType) -> Vec<InputModifier> {
     let mut modifiers = Vec::new();
     if state.contains(gdk::ModifierType::SHIFT_MASK) {
         modifiers.push(InputModifier::Shift);
