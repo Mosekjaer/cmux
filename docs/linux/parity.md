@@ -7,7 +7,7 @@ Measured on Ubuntu 26.04, GNOME on Wayland, x86_64, branch `linux-port`.
 "Evidence" names what was run. UI evidence comes from
 `cmux-tui/crates/cmux-gtk/tests/ui-smoke.sh`, which runs the window on Xvfb and
 plays real key and pointer events through XTEST, and from
-`tests/ui-regress.sh`, which plays 16 such scenarios and checks each against
+`tests/ui-regress.sh`, which plays 17 such scenarios and checks each against
 the session (all pass); Wayland lets no client inject
 input, so nothing here was driven on the live GNOME session.
 

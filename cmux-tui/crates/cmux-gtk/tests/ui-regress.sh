@@ -80,6 +80,14 @@ scenario divider-drag 11000 'RATIO=0\.[0-4]' \
   move:760,400 sleep:0.1 move:700,400 sleep:0.1 move:600,400 sleep:0.3 up sleep:1 \
   'sh:echo RATIO=$($CMUX --json screen list | grep -o "\"ratio\": *[0-9.]*" | grep -o "[0-9.]*$")'
 
+# A ratio set by a command (as `agent start` does to even out its rows)
+# moves the divider that is already on screen.
+scenario external-ratio 11000 'NARROWER' \
+  sleep:1.5 $new key:ctrl+shift+d sleep:1.5 key:ctrl+shift+Left sleep:0.5 'type:clear; tput cols' key:Return sleep:0.5 \
+  'sh:P=$($CMUX --json pane list | python3 -c "import json,sys;print(json.load(sys.stdin)[0][\"id\"])"); I=$($CMUX --json screen list | grep -o "split_[0-9a-f]\{32\}" | head -1); $CMUX pane $P split ratio set --split $I --ratio 0.25 >/dev/null' \
+  sleep:1.5 'type:tput cols' key:Return sleep:0.6 \
+  "sh:set -- \$($screens | grep -E '^[0-9]+\$'); [ \$2 -lt \$1 ] && echo NARROWER"
+
 scenario workspace-reorder 12000 "\['workspace-2', 'workspace-1'\]" \
   sleep:1.5 $new $new move:100,150 sleep:0.2 down sleep:0.3 move:105,140 sleep:0.1 \
   move:110,110 sleep:0.1 move:110,90 sleep:0.1 move:110,75 sleep:0.4 up sleep:1.2 "sh:$names"

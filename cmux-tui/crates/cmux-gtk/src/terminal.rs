@@ -28,6 +28,8 @@ const DEFAULT_FG: Rgb = (0.85, 0.85, 0.85);
 const DEFAULT_BG: Rgb = (0.075, 0.08, 0.085);
 /// Space between the widget edge and the cell grid, in pixels.
 const PADDING: f64 = 4.0;
+/// How long a new widget size must stand before the session hears of it.
+const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(40);
 
 /// What a view shows: a terminal, or the session's sidebar plugin, which is
 /// a terminal program without scrollback or mouse.
@@ -42,6 +44,9 @@ struct State {
     backend: Backend,
     link: Option<TerminalLink>,
     size: Size,
+    /// The size the widget last asked for, and a count of such requests.
+    wanted: Size,
+    wanted_serial: u64,
     rows: Vec<Vec<RenderRun>>,
     cursor: Option<RenderCursor>,
     fg: Rgb,
@@ -101,6 +106,8 @@ impl TerminalView {
             backend: backend.clone(),
             link: None,
             size: Size { cols: 0, rows: 0 },
+            wanted: Size { cols: 0, rows: 0 },
+            wanted_serial: 0,
             rows: Vec::new(),
             cursor: None,
             fg: DEFAULT_FG,
@@ -499,10 +506,23 @@ impl TerminalView {
         }
         let size = Size { cols: cols.min(1000.0) as u16, rows: rows.min(500.0) as u16 };
         match &state.link {
-            Some(link) => {
-                if size != state.size {
-                    link.resize(size);
-                }
+            Some(_) => {
+                // A rebuilt layout passes through sizes it does not keep.
+                // Only the size that is still wanted a moment later goes to
+                // the session, so programs are not redrawn for each of them.
+                state.wanted = size;
+                state.wanted_serial += 1;
+                let serial = state.wanted_serial;
+                let view = self.clone();
+                glib::timeout_add_local_once(RESIZE_SETTLE, move || {
+                    let state = view.state.borrow();
+                    if state.wanted_serial != serial || state.wanted == state.size {
+                        return;
+                    }
+                    if let Some(link) = &state.link {
+                        link.resize(state.wanted);
+                    }
+                });
             }
             None => {
                 state.link = Some(match &state.source {

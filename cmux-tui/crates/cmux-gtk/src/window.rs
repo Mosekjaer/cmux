@@ -151,6 +151,12 @@ struct State {
     focused_pane: Option<String>,
     sidebar_signature: String,
     content_signature: String,
+    /// The tab titles the tab buttons show; a change is written into the
+    /// buttons without a rebuild.
+    labels_signature: String,
+    tab_buttons: HashMap<String, gtk::Button>,
+    /// The dividers on screen by split id.
+    dividers: HashMap<String, Divider>,
     /// The active pane the session last reported for the shown screen. A
     /// change means the session moved focus (a split, a focus command), and
     /// keyboard focus follows it.
@@ -170,6 +176,17 @@ pub struct Window {
     /// True while widgets are rebuilt, so signal handlers fired by the
     /// rebuild itself do not re-enter the state.
     building: Rc<Cell<bool>>,
+    /// The thickness of a divider in pixels, measured from the last layout.
+    handle: Rc<Cell<i32>>,
+}
+
+/// One divider on screen and the ratio it last had or reported.
+struct Divider {
+    paned: gtk::Paned,
+    ratio: Rc<Cell<f64>>,
+    /// When the user last moved it. The session echoes each reported ratio,
+    /// and an echo that arrives during a drag must not pull the divider back.
+    moved: Rc<Cell<Option<std::time::Instant>>>,
 }
 
 /// Where a pane sits, as owned ids a command thread can use.
@@ -431,11 +448,15 @@ impl Window {
                 focused_pane: None,
                 sidebar_signature: String::new(),
                 content_signature: String::from("\u{0}"),
+                labels_signature: String::new(),
+                tab_buttons: HashMap::new(),
+                dividers: HashMap::new(),
                 active_pane: None,
                 visible_terminals: Vec::new(),
                 announced: None,
             })),
             building: Rc::new(Cell::new(false)),
+            handle: Rc::new(Cell::new(1)),
         };
         this.install_actions(app);
         this.apply_theme();
@@ -2105,14 +2126,37 @@ impl Window {
         }
         // Ratios are left out: dragging a divider reports its ratio to the
         // session, and that echo must not rebuild the layout under the drag.
-        let signature = format!(
-            "{}|{}|{labels}",
-            screen.id.as_str(),
-            layout_shape(&screen.layout.root)
-        );
+        let signature =
+            format!("{}|{}", screen.id.as_str(), layout_shape(&screen.layout.root));
         let active_pane = screen.layout.active_pane_id.as_str().to_owned();
         let active_changed = state.active_pane.as_deref() != Some(active_pane.as_str());
         if signature == state.content_signature {
+            let retitle = (labels != state.labels_signature).then(|| {
+                tree.tabs
+                    .values()
+                    .filter_map(|tab| {
+                        let button = state.tab_buttons.get(tab.id.as_str())?;
+                        Some((button.clone(), tab_label(tree, tab)))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let mut ratios = Vec::new();
+            split_ratios(&screen.layout.root, &mut ratios);
+            let moved: Vec<(gtk::Paned, f64)> = ratios
+                .into_iter()
+                .filter_map(|(id, ratio)| {
+                    let divider = state.dividers.get(&id)?;
+                    let dragging = divider
+                        .moved
+                        .get()
+                        .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(600));
+                    if dragging || (ratio - divider.ratio.get()).abs() < 0.005 {
+                        return None;
+                    }
+                    divider.ratio.set(ratio);
+                    Some((divider.paned.clone(), ratio))
+                })
+                .collect();
             let target = active_changed
                 .then(|| state.tree.tabs_of_pane(&active_pane))
                 .and_then(|tabs| {
@@ -2123,6 +2167,19 @@ impl Window {
                     }
                 });
             drop(state);
+            if let Some(titles) = retitle {
+                self.state.borrow_mut().labels_signature = labels;
+                for (button, label) in titles {
+                    button.set_label(&label);
+                }
+            }
+            // A ratio another client or a command set.
+            for (paned, ratio) in moved {
+                let extent = paned_extent(&paned);
+                if extent > 0 {
+                    paned.set_position((f64::from(extent) * ratio).round() as i32);
+                }
+            }
             if active_changed {
                 self.state.borrow_mut().active_pane = Some(active_pane);
             }
@@ -2152,6 +2209,9 @@ impl Window {
         {
             let mut state = self.state.borrow_mut();
             state.content_signature = signature;
+            state.labels_signature = labels;
+            state.tab_buttons.clear();
+            state.dividers.clear();
             state.active_pane = Some(active_pane);
         }
 
@@ -2159,7 +2219,10 @@ impl Window {
         // must let go of them first.
         self.ui.content.set_child(gtk::Widget::NONE);
         let mut used = Vec::new();
-        let root = self.build_node(&layout.root, &workspace, &screen_id, &mut used);
+        // The room the layout gets, so each divider starts where it belongs
+        // and no pane is first drawn at a size it does not keep.
+        let room = (self.ui.content.width(), self.ui.content.height());
+        let root = self.build_node(&layout.root, &workspace, &screen_id, room, &mut used);
         self.ui.content.set_child(Some(&root));
 
         let mut state = self.state.borrow_mut();
@@ -2188,6 +2251,7 @@ impl Window {
         node: &LayoutNode,
         workspace: &WorkspaceId,
         screen: &ScreenId,
+        room: (i32, i32),
         used: &mut Vec<String>,
     ) -> gtk::Widget {
         match node {
@@ -2204,8 +2268,18 @@ impl Window {
                     LayoutDirection::Horizontal => gtk::Orientation::Horizontal,
                     LayoutDirection::Vertical => gtk::Orientation::Vertical,
                 };
-                let first = self.build_node(&split.first, workspace, screen, used);
-                let second = self.build_node(&split.second, workspace, screen, used);
+                let ratio = split.ratio.clamp(0.05, 0.95);
+                let horizontal = orientation == gtk::Orientation::Horizontal;
+                let extent = if horizontal { room.0 } else { room.1 };
+                let position = (f64::from(extent) * ratio).round() as i32;
+                let rest = (extent - position - self.handle.get()).max(0);
+                let (first_room, second_room) = if horizontal {
+                    ((position, room.1), (rest, room.1))
+                } else {
+                    ((room.0, position), (room.0, rest))
+                };
+                let first = self.build_node(&split.first, workspace, screen, first_room, used);
+                let second = self.build_node(&split.second, workspace, screen, second_room, used);
                 let paned = gtk::Paned::builder()
                     .orientation(orientation)
                     .start_child(&first)
@@ -2218,20 +2292,44 @@ impl Window {
                     .hexpand(true)
                     .vexpand(true)
                     .build();
-                // The ratio needs the allocated size, which exists only once
-                // the divider has been laid out.
-                let ratio = split.ratio.clamp(0.05, 0.95);
+                if extent > 0 {
+                    paned.set_position(position);
+                }
+                // The exact place needs the allocated size, which exists only
+                // once the divider has been laid out.
                 let placed = Rc::new(Cell::new(false));
                 let placed_by_tick = placed.clone();
+                let handle = self.handle.clone();
                 paned.add_tick_callback(move |paned, _| {
                     let extent = paned_extent(paned);
                     if extent <= 0 {
                         return glib::ControlFlow::Continue;
                     }
-                    paned.set_position((f64::from(extent) * ratio).round() as i32);
+                    let position = (f64::from(extent) * ratio).round() as i32;
+                    if paned.position() != position {
+                        paned.set_position(position);
+                    }
+                    let children = paned.start_child().zip(paned.end_child()).map(|(a, b)| {
+                        if paned.orientation() == gtk::Orientation::Horizontal {
+                            a.width() + b.width()
+                        } else {
+                            a.height() + b.height()
+                        }
+                    });
+                    if let Some(thickness) = children.map(|used| extent - used)
+                        && (1..=32).contains(&thickness)
+                    {
+                        handle.set(thickness);
+                    }
                     placed_by_tick.set(true);
                     glib::ControlFlow::Break
                 });
+                let reported = Rc::new(Cell::new(ratio));
+                let moved = Rc::new(Cell::new(None));
+                self.state.borrow_mut().dividers.insert(
+                    split.split_id.as_str().to_owned(),
+                    Divider { paned: paned.clone(), ratio: reported.clone(), moved: moved.clone() },
+                );
                 // A divider the user moved is stored in the session, so the
                 // layout survives a restart and other clients see it.
                 if let Some(pane) = first_pane(&split.first) {
@@ -2242,7 +2340,6 @@ impl Window {
                     };
                     let split_id = split.split_id.clone();
                     let this = self.clone();
-                    let reported = Cell::new(ratio);
                     paned.connect_position_notify(move |paned| {
                         let extent = paned_extent(paned);
                         if !placed.get() || extent <= 0 {
@@ -2253,6 +2350,7 @@ impl Window {
                             return;
                         }
                         reported.set(ratio);
+                        moved.set(Some(std::time::Instant::now()));
                         this.report_ratio(path.clone(), split_id.clone(), ratio);
                     });
                 }
@@ -2270,7 +2368,8 @@ impl Window {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 row.set_homogeneous(true);
                 for column in &viewport.columns {
-                    row.append(&self.build_node(&column.root, workspace, screen, used));
+                    let room = (room.0 / viewport.columns.len().max(1) as i32, room.1);
+                    row.append(&self.build_node(&column.root, workspace, screen, room, used));
                 }
                 row.upcast()
             }
@@ -2361,6 +2460,7 @@ impl Window {
         let mut body: Option<gtk::Widget> = None;
         let mut pending_terminal = None;
         let mut pending_browser = None;
+        let mut buttons = Vec::new();
         let pane_unread = tabs.iter().any(|tab| match &tab.content_id {
             TabContentId::Terminal(id) => tree.unread_for_terminal(id.as_str()) > 0,
             TabContentId::Browser(_) => false,
@@ -2402,11 +2502,20 @@ impl Window {
             let double = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_PRIMARY).build();
             double.set_propagation_phase(gtk::PropagationPhase::Capture);
             let this = self.clone();
-            let target = (path.clone(), tab.id.clone(), tab.name.clone().unwrap_or_default());
+            let target = (path.clone(), tab.id.clone());
             double.connect_pressed(move |gesture, presses, _, _| {
                 if presses == 2 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
-                    this.rename_tab(target.0.clone(), target.1.clone(), &target.2);
+                    // The name as it is now: titles change without a rebuild.
+                    let name = this
+                        .state
+                        .borrow()
+                        .tree
+                        .tabs
+                        .get(target.1.as_str())
+                        .and_then(|tab| tab.name.clone())
+                        .unwrap_or_default();
+                    this.rename_tab(target.0.clone(), target.1.clone(), &name);
                 }
             });
             button.add_controller(double);
@@ -2414,6 +2523,7 @@ impl Window {
             // Dropping on a tab puts the dragged tab at its place.
             item.add_controller(self.tab_drop_target(path.clone(), tab.index));
             strip.append(&item);
+            buttons.push((tab.id.as_str().to_owned(), button.clone()));
             if is_active {
                 match &tab.content_id {
                     TabContentId::Terminal(id) => pending_terminal = Some(id.clone()),
@@ -2433,6 +2543,7 @@ impl Window {
         // Dropping beside the tabs appends to this pane.
         strip.add_controller(self.tab_drop_target(path.clone(), tabs.len() as u32));
         drop(state);
+        self.state.borrow_mut().tab_buttons.extend(buttons);
 
         if let Some(id) = pending_terminal {
             let view = self.terminal_view(&id);
@@ -2633,6 +2744,23 @@ fn workspace_of_terminal(tree: &Tree, terminal: &str) -> Option<String> {
 
 fn paned_extent(paned: &gtk::Paned) -> i32 {
     if paned.orientation() == gtk::Orientation::Horizontal { paned.width() } else { paned.height() }
+}
+
+/// Every split of a layout with its ratio.
+fn split_ratios(node: &LayoutNode, out: &mut Vec<(String, f64)>) {
+    match node {
+        LayoutNode::Split(split) => {
+            out.push((split.split_id.as_str().to_owned(), split.ratio.clamp(0.05, 0.95)));
+            split_ratios(&split.first, out);
+            split_ratios(&split.second, out);
+        }
+        LayoutNode::Viewport(viewport) => {
+            for column in &viewport.columns {
+                split_ratios(&column.root, out);
+            }
+        }
+        LayoutNode::Leaf(_) | LayoutNode::Stack(_) => {}
+    }
 }
 
 fn first_pane(node: &LayoutNode) -> Option<PaneId> {
