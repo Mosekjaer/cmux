@@ -6,7 +6,9 @@ engine plus the Limux GTK frontend (`cmux-tui/crates/cmux-gtk`).
 Measured on Ubuntu 26.04, GNOME on Wayland, x86_64, branch `linux-port`.
 "Evidence" names what was run. UI evidence comes from
 `cmux-tui/crates/cmux-gtk/tests/ui-smoke.sh`, which runs the window on Xvfb and
-plays real key and pointer events through XTEST; Wayland lets no client inject
+plays real key and pointer events through XTEST, and from
+`tests/ui-regress.sh`, which plays 16 such scenarios and checks each against
+the session (all pass); Wayland lets no client inject
 input, so nothing here was driven on the live GNOME session.
 
 Status: **done** (works, with evidence), **partial** (works with a stated gap),
@@ -27,9 +29,9 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 
 | macOS feature | Status | Evidence / gap |
 |---|---|---|
-| Workspaces in a sidebar | done | Ctrl+Shift+N creates one; rows show name, directory, unread count |
+| Workspaces in a sidebar | done | Ctrl+Shift+N creates one; a row shows name, Claude account, unread count, git branch with `*` for uncommitted changes, number of terminals, directory, the newest unread notification and the agent's state. Listening ports and pull-request status, which the macOS sidebar shows, are not there |
 | Open a folder as a workspace | done | `limux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
-| Rename and close workspace | done | Ctrl+Shift+R, typed `alfa`, Enter: `workspace list` showed `alfa`. "Luk workspace" from the palette and a click on the confirm button left no workspace |
+| Rename and close workspace | done | Ctrl+Shift+R, typed `alfa`, Enter: `workspace list` showed `alfa`. Closing the last tab, or `exit` in the last shell, closes the workspace; a workspace that is already empty shows "Ny terminal" and "Luk workspace" |
 | Reorder workspaces by drag | done | dragging the second row onto the first swapped `workspace-1` and `workspace-2` in `workspace list` |
 | Splits | done | Ctrl+Shift+D / E; keyboard focus moves to the new pane; new pane starts in the focused shell's directory |
 | Divider drag stored in the session | done | dragging the divider 180 px left changed the split ratio in `screen list` from 0.5 to 0.317 |
@@ -59,10 +61,17 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Agent chat | partial | native: Ctrl+Shift+A on a terminal with a running Claude showed its conversation from the transcript file, and a prompt sent from the chat was answered there. Claude only; tool calls are one line each; questions and permission prompts are answered in the terminal |
 | Cloud VMs | n/a | need an account with upstream's hosted service; nothing was built or tested |
 | Plugins and sidebar plugins | done | "Plugins" installed a sidebar plugin from a local git repository, "Brug" selected it, and its output appeared under the workspace list without a restart; keys typed there reached it. Agent plugins use the same dialog and were not installed in a test |
-| Claude account per workspace | done | Linux addition: "Claude-konto" stored `~/.claude-5x` for a workspace; a fake `claude` in that workspace then saw `CLAUDE_CONFIG_DIR=/home/…/.claude-5x`, saw none before the choice, and kept its own when the command set one |
+| Claude account per workspace | done | Linux addition: a new workspace asks for the account when the machine has several profiles (can be turned off); the choice is stored per workspace. A fake `claude` in a workspace set to `~/.claude-5x` saw that `CLAUDE_CONFIG_DIR`, saw none before the choice, and kept its own when the command set one |
 | Auto-update, menu bar extra, Finder services, iOS pairing, simulator, tunnel extension, computer use | n/a | |
 
 ## Known defects
+
+- Found in real use on 2026-11-29 and fixed: a terminal record without
+  `lifecycle` ended the event stream ("Ingen forbindelse til motoren",
+  `missing field lifecycle`); a re-attached terminal could be marked
+  "terminalen er lukket"; a closed tab left its shell running; a workspace
+  without tabs could not be used or closed. Which engine path sends the
+  record without `lifecycle` was not found; the SDK now derives it.
 
 - After a pane with bash becomes narrower, a prompt that now wraps is drawn
   twice: readline redraws it below the reflowed copy. The cursor itself is
