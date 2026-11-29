@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tallymux
+GenericName=Terminal
+Comment=Terminal med workspaces, splits og agent-notifikationer
+Exec=tallymux
+Icon=com.mosekjaer.Tallymux
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;agent;cmux;
+StartupNotify=true
+StartupWMClass=com.mosekjaer.Tallymux

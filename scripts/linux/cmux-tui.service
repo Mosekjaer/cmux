@@ -1,0 +1,20 @@
+[Unit]
+Description=cmux-tui session engine (terminals, layout and history for Tallymux)
+# Started with the graphical session so terminals inherit WAYLAND_DISPLAY and
+# the rest of the session environment that GNOME imports into the user manager.
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cmux-tui server start --session main
+ExecStop=%h/.local/bin/cmux-tui server stop --session main
+Restart=on-failure
+RestartSec=2
+# The engine is not a VTE terminal. Without this, a VTE_VERSION inherited from
+# the launching environment makes /etc/profile.d/vte.sh add its escape
+# sequence to PS0, which breaks Ghostty's bash integration.
+UnsetEnvironment=VTE_VERSION
+
+[Install]
+WantedBy=graphical-session.target
