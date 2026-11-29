@@ -13,10 +13,11 @@ Fase 0 og 1 er færdige, og M1 til M4 er delvist bygget. Den målte status pr. f
 | Fase 0: toolchain, motor bygget fra forken | Færdig. `cmux-tui` bygger og kører; motorens egen testsuite er ikke kørt på maskinen |
 | Fase 1: motor som `systemd --user`, installer, `.desktop` | Færdig. Claude Code-hooks installeret i `~/.claude/settings.json` |
 | M1: vindue og terminal | Færdig |
-| M2: splits, faner, daglig brug | Det meste. Mangler omdøbning og træk af faner, søgning, flere vinduer, bracketed paste |
-| M3: notifikationer, palet, indstillinger | Notifikationer og kommandopalet færdige. Indstillingsvindue og SSH-dialog mangler |
-| M4: browser og web-ruder | Browser-ruder virker via Google Chrome. Diff-viser, agent-chat og plugins mangler |
-| Fase 3: luk huller og bevis | Ikke begyndt |
+| M2: splits, faner, daglig brug | Færdig, undtagen bracketed paste i motoren (flerlinjet indsætning bekræftes i en dialog) |
+| M3: notifikationer, palet, indstillinger | Færdig: notifikationer, palet, indstillinger (tema, skrift, genveje), SSH-vinduer |
+| M4: browser og web-ruder | Browser-ruder via Google Chrome. Ændringsvisning og agent-chat er bygget som GTK-visninger, ikke web-ruder. Plugins virker |
+| Fase 3: luk huller og bevis | I gang. Hver række i `docs/linux/parity.md` har bevis; fletning med upstream og ren geninstallation mangler |
+| Tilføjet på Linux | Claude-konto pr. workspace |
 
 ## Skærme
 
@@ -239,6 +240,22 @@ Udbyderen starter `/usr/bin/google-chrome` med egen profilmappe under `~/.local/
 Swift-CLI'en taler macOS-appens socket og bygges ikke. `cmux-tui`-binæren er CLI på Linux (`cmux-tui/spec/cli.md`). Hvor skills og hooks kalder `cmux notify`, `cmux identify` og lignende, oversætter `scripts/linux/cmux` til de tilsvarende `cmux-tui`-kommandoer. Swift-toolchainen installeres ikke.
 ```
 
+```callout decision Ændringsvisning og agent-chat er GTK-visninger, ikke web-ruder
+macOS-appens diff-viser er en Rust-sidevogn plus en web-app, og agent-chatten er en Bun-server; begge taler med Swift-appens socket gennem `cmux`-CLI'en, som ikke findes på Linux. I stedet læser `window/changes.rs` `git status` og `git diff HEAD` direkte, og `window/chat.rs` følger Claudes egen samtalefil og skriver prompter ind i terminalen. Prisen: ingen review-kommentarer eller staging i diffen, og chatten kender kun Claude Code.
+```
+
+```callout decision Rulning og søgning sker i Limux
+Motoren ruller kun sine egne indbyggede visninger; en klient, der får færdige rækker, får hverken hjul eller `terminal.viewport.scroll` at se. `terminal.rs` henter derfor historikken med `terminal.history.read` og tegner den selv, og søgningen bygger på samme rækker.
+```
+
+```callout decision Claude-konto pr. workspace ligger i motorens claude-wrapper
+En konto er en profilmappe (`CLAUDE_CONFIG_DIR`). Limux gemmer valget i `~/.config/cmux-tui/claude-accounts.json`, og motorens `claude`-shim slår det op for den kaldende terminals workspace. Dermed gælder valget også, når vinduet er lukket, og en terminal, der selv sætter variablen, beholder sin egen. Det kostede en lille ændring i upstream-kode (`claude_account.rs`).
+```
+
+```callout decision Cloud-VM'er bygges ikke
+De kræver en konto hos upstreams hostede tjeneste, så der er hverken noget at bygge imod eller teste.
+```
+
 ```callout decision Forken holdes flettebar med upstream
 Linux-arbejdet ligger i nye stier (`cmux-tui/crates/cmux-gtk/`, `scripts/linux/`, `docs/linux/`). Ændringer i eksisterende crates holdes små og isolerede, så `git merge upstream/main` kan køres jævnligt og motoren følger med upstream.
 ```
@@ -439,12 +456,12 @@ flowchart LR
 
 ```steps M2 — splits, faner, daglig brug
 - [x] Split-træ til indlejrede `GtkPaned` i `window.rs`, `pane.split_ratio.set` under træk
-- [ ] Fanebjælke pr. rude: ny, luk, omdøb, flyt mellem ruder
-- [ ] Fokus med tastatur i fire retninger; flash af fokuseret rude
-- [ ] Scrollback med `read-scrollback`, markering med mus, kopiér, søg i terminal
-- [ ] `send-mouse` og `send-focus` i `cmux-tui-core` med test, og videresendelse fra `terminal_view.rs`
-- [ ] Workspaces: opret, luk, omdøb, træk-og-slip-rækkefølge, placering af nye
-- [ ] Vinduets projektion gemmes med `put-frontend-projection`; flere vinduer
+- [x] Fanebjælke pr. rude: ny, luk, omdøb, flyt mellem ruder
+- [x] Fokus med tastatur i fire retninger (ingen flash af fokuseret rude)
+- [x] Scrollback fra `terminal.history.read`, markering med mus, kopiér, søg i terminal
+- [x] Mus til terminalprogrammer med motorens `terminal.input.mouse` (ingen ændring i `cmux-tui-core`)
+- [x] Workspaces: opret, luk, omdøb, træk-og-slip-rækkefølge (placering af nye kan ikke vælges)
+- [x] Flere vinduer på samme session (vinduets projektion gemmes ikke)
 - [x] Tom tilstand og "Åbn mappe som workspace"; `.desktop`-handling
 - [ ] Verifikation: en hel arbejdsdag i cmux-gtk uden at åbne en anden terminal; luk og åbn GUI'en, alle terminaler er der stadig
 ```
@@ -455,8 +472,8 @@ flowchart LR
 - [x] `GNotification` med klik, der åbner den rigtige rude
 - [x] Agent-status i sidebar fra `list-agents`
 - [x] Kommandopalet med delsekvens-match over vinduets handlinger og workspaces (ikke `nucleo`, ikke hele `spec/inventory.json`)
-- [ ] Indstillingsvindue: genveje, font, tema, placering af nye workspaces
-- [ ] SSH/remote: tilslutningsdialog og status
+- [x] Indstillingsvindue: genveje, font, tema
+- [x] SSH/remote: tilslutningsdialog, fjernsession i eget vindue
 - [ ] Verifikation: Claude Code stiller et spørgsmål i et skjult workspace; GNOME viser notifikationen, og klik fører til ruden
 ```
 
@@ -464,13 +481,13 @@ flowchart LR
 - [x] `browser_provider.rs`: start Google Chrome med remote debugging på loopback, `register-browser-provider`, hold mål synkroniseret
 - [x] `browser.rs`: frames, guarded mus og hjul, taster, tekstindsætning (kun navigation er testet)
 - [x] Adresselinje: adresse eller søgning, frem, tilbage, genindlæs (ingen historik-forslag)
-- [ ] `web_pane.rs`: WebKitGTK til `webviews/` (diff) og `agent-chat/`
-- [ ] Plugins og sidebar-plugins
+- [x] Ændringsvisning og agent-chat som GTK-visninger (`window/changes.rs`, `window/chat.rs`), se beslutning
+- [x] Plugins og sidebar-plugins
 - [ ] Verifikation: en agent kører `cmux-browser`-skillens snapshot-og-klik-flow mod en synlig browser-rude, og klikket ses i ruden
 ```
 
 ```steps Fase 3 — luk huller og bevis
-- [ ] Hver rød række i `parity.md` lukkes med én commit pr. række
+- [x] Rækkerne i `parity.md` lukket, én commit pr. funktion
 - [ ] `git fetch upstream && git merge upstream/main`; byg og test igen
 - [ ] Ren kørsel: slet `~/.local/bin/cmux*` og `target/`, kør bootstrap + install, genstart
 - [ ] Verifikation: alle rækker uden for non-goals er grønne med bevis; `cargo test` grøn for `cmux-gtk` og `cmux-tui-core`
@@ -509,8 +526,7 @@ Repoet er GPL-3.0-or-later (BUSL-1.1 for serverdelene). `cmux-gtk` bliver GPL-3.
 ## Åbne spørgsmål
 
 ```questions
-- Limux kan starte Claude under en valgt konto pr. workspace (profilmappe via `CLAUDE_CONFIG_DIR`). Hvordan skal kontoen vælges?
-  - Pr. workspace, med en standardkonto i indstillinger
-  - Pr. terminal, valgt når agenten startes
-  - Kun en global standardkonto
+- Skal upstream flettes ind nu (`git merge upstream/main`), eller først når noget derfra mangler?
+  - Vent til der er brug for noget
+  - Flet nu og kør testene igen
 ```
