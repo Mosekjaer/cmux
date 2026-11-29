@@ -470,8 +470,10 @@ impl TerminalView {
         self.area.set_draw_func(move |area, cr, width, height| {
             let state = state.borrow();
             let focused = area.has_focus();
+            let started = std::time::Instant::now();
             // A cairo error here only loses one frame; the next delta redraws.
             let _ = draw(&state, cr, width, height, focused);
+            draw_stats(started.elapsed(), state.size);
         });
     }
 
@@ -649,7 +651,9 @@ impl TerminalView {
             }
             let cell = state.cell_at(state.pointer.0, state.pointer.1);
             let modifiers = input_modifiers(modifiers);
-            state.send_mouse(TerminalMouseKind::Wheel, cell, None, Some(delta_rows), &modifiers);
+            // One report per notch: the program decides how far that scrolls.
+            let notch = delta_rows.signum();
+            state.send_mouse(TerminalMouseKind::Wheel, cell, None, Some(notch), &modifiers);
             glib::Propagation::Stop
         });
         self.area.add_controller(scroll);
@@ -776,6 +780,32 @@ impl State {
             }
         }
     }
+}
+
+/// Development aid: with `LIMUX_DRAW_STATS` set, prints the mean and the
+/// slowest draw time for every 30 frames.
+fn draw_stats(elapsed: std::time::Duration, size: Size) {
+    use std::cell::RefCell;
+    thread_local! {
+        static ENABLED: bool = std::env::var_os("LIMUX_DRAW_STATS").is_some();
+        static FRAMES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    }
+    if !ENABLED.with(|enabled| *enabled) {
+        return;
+    }
+    FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        frames.push(elapsed.as_secs_f64() * 1000.0);
+        if frames.len() == 30 {
+            let mean = frames.iter().sum::<f64>() / 30.0;
+            let worst = frames.iter().copied().fold(0.0, f64::max);
+            eprintln!(
+                "limux: draw {}x{}: mean {mean:.2} ms, worst {worst:.2} ms over 30 frames",
+                size.cols, size.rows
+            );
+            frames.clear();
+        }
+    });
 }
 
 fn measure_cell(area: &gtk::DrawingArea, font: &pango::FontDescription) -> (f64, f64) {
