@@ -149,6 +149,7 @@ impl Backend {
                 continue;
             };
             if let Err(error) = job(&client) {
+                eprintln!("limux: {error}");
                 self.emit(UiEvent::Failed(error.to_string()));
             }
         }

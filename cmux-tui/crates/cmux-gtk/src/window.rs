@@ -19,6 +19,7 @@ use crate::backend::{Backend, UiEvent};
 use crate::browser::BrowserView;
 use crate::browser_provider::{BrowserProvider, BrowserTabs};
 use crate::model::{CLIENT_ID, Tree, is_unread};
+use crate::accounts::{self, Accounts};
 use crate::settings::Settings;
 use crate::terminal::TerminalView;
 
@@ -32,6 +33,7 @@ const CSS: &str = "
 .tm-tab-close:hover { opacity: 1; }
 .tm-pane { border: 1px solid alpha(currentColor, 0.12); }
 .tm-ws-sub { font-size: 0.85em; opacity: 0.65; }
+.tm-account { font-size: 0.8em; padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.12); }
 .tm-unread { color: @warning_color; font-weight: 700; }
 .tm-pane-unread { border: 2px solid @accent_color; }
 .tm-agent-blocked { color: @warning_color; font-size: 0.85em; font-weight: 600; }
@@ -51,11 +53,16 @@ struct Ui {
     unread: gtk::Label,
     bell: gtk::MenuButton,
     notes: gtk::ListBox,
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    search_count: gtk::Label,
 }
 
 struct State {
     backend: Backend,
     settings: Settings,
+    /// Claude Code account per workspace, as the session's wrapper reads it.
+    accounts: Accounts,
     tree: Tree,
     connected: bool,
     error: Option<String>,
@@ -68,6 +75,8 @@ struct State {
     provider: BrowserProvider,
     browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    /// The terminal the search bar searches: the one focused when it opened.
+    search_target: Option<String>,
     /// The pane that last had the keyboard, terminal or browser.
     focused_pane: Option<String>,
     sidebar_signature: String,
@@ -159,6 +168,7 @@ impl Window {
         workspace_menu.append(Some("Nyt workspace"), Some("win.new-workspace"));
         workspace_menu.append(Some("Åbn mappe som workspace…"), Some("win.open-folder"));
         workspace_menu.append(Some("Omdøb workspace…"), Some("win.rename-workspace"));
+        workspace_menu.append(Some("Claude-konto…"), Some("win.claude-account"));
         workspace_menu.append(Some("Luk workspace…"), Some("win.close-workspace"));
         menu.append_section(None, &workspace_menu);
         let pane_menu = gio::Menu::new();
@@ -166,6 +176,7 @@ impl Window {
         pane_menu.append(Some("Split ned"), Some("win.split-down"));
         pane_menu.append(Some("Ny fane"), Some("win.new-tab"));
         pane_menu.append(Some("Ny browser-fane"), Some("win.new-browser"));
+        pane_menu.append(Some("Søg i terminalen"), Some("win.find"));
         pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
@@ -230,6 +241,17 @@ impl Window {
         let content = adw::Bin::new();
         let content_view = adw::ToolbarView::new();
         content_view.add_top_bar(&header);
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Søg i terminalen")
+            .hexpand(true)
+            .build();
+        let search_count = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        search_row.append(&search_entry);
+        search_row.append(&search_count);
+        let search_bar = gtk::SearchBar::builder().child(&search_row).show_close_button(true).build();
+        search_bar.connect_entry(&search_entry);
+        content_view.add_top_bar(&search_bar);
         content_view.set_content(Some(&content));
 
         let split = adw::OverlaySplitView::builder()
@@ -253,10 +275,24 @@ impl Window {
         let provider =
             BrowserProvider::start(backend.socket(), move |message| reporter.report(message));
         let this = Self {
-            ui: Rc::new(Ui { window, toasts, split, sidebar, content, title, unread, bell, notes }),
+            ui: Rc::new(Ui {
+                window,
+                toasts,
+                split,
+                sidebar,
+                content,
+                title,
+                unread,
+                bell,
+                notes,
+                search_bar,
+                search_entry,
+                search_count,
+            }),
             state: Rc::new(RefCell::new(State {
                 backend,
                 settings: Settings::load(),
+                accounts: Accounts::load(),
                 tree: Tree::default(),
                 connected: false,
                 error: None,
@@ -267,6 +303,7 @@ impl Window {
                 provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                search_target: None,
                 focused_pane: None,
                 sidebar_signature: String::new(),
                 content_signature: String::from("\u{0}"),
@@ -277,6 +314,7 @@ impl Window {
             building: Rc::new(Cell::new(false)),
         };
         this.install_actions(app);
+        this.connect_search();
         // Closing the window ends the browser provider's Chrome.
         let closing = this.clone();
         app.connect_shutdown(move |_| {
@@ -395,6 +433,7 @@ impl Window {
         add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
         add("new-browser", "<Ctrl><Shift>l", Box::new(Window::new_browser));
         add("command-palette", "<Ctrl><Shift>p", Box::new(Window::command_palette));
+        add("find", "<Ctrl><Shift>f", Box::new(Window::find));
         add("open-folder", "<Ctrl><Shift>o", Box::new(Window::choose_folder));
         add("zoom-in", "<Ctrl>plus", Box::new(|w| w.zoom(1.0)));
         add("zoom-out", "<Ctrl>minus", Box::new(|w| w.zoom(-1.0)));
@@ -410,6 +449,7 @@ impl Window {
         add("focus-down", "<Ctrl><Shift>Down", Box::new(|w| w.focus_direction(Direction::Down)));
         add("rename-workspace", "<Ctrl><Shift>r", Box::new(Window::rename_workspace));
         add("close-workspace", "", Box::new(Window::close_workspace));
+        add("claude-account", "", Box::new(Window::choose_claude_account));
         for index in 1..=9usize {
             add(
                 &format!("workspace-{index}"),
@@ -589,6 +629,86 @@ impl Window {
             .run(move |client| path.handle(client).focus_direction(direction).map(drop));
     }
 
+    /// Opens the search bar for the focused terminal.
+    fn find(&self) {
+        let target = self.state.borrow().focused_terminal.clone();
+        if target.is_none() {
+            return;
+        }
+        self.state.borrow_mut().search_target = target;
+        self.ui.search_bar.set_search_mode(true);
+        self.ui.search_entry.grab_focus();
+        self.run_search();
+    }
+
+    fn search_view(&self) -> Option<TerminalView> {
+        let state = self.state.borrow();
+        state.terminals.get(state.search_target.as_deref()?).cloned()
+    }
+
+    fn show_search_count(&self, count: usize, current: Option<usize>) {
+        let text = match current {
+            Some(index) => format!("{} af {count}", index + 1),
+            None if self.ui.search_entry.text().is_empty() => String::new(),
+            None => "Ingen fund".to_owned(),
+        };
+        self.ui.search_count.set_label(&text);
+    }
+
+    fn run_search(&self) {
+        let Some(view) = self.search_view() else { return };
+        let this = self.clone();
+        view.search(self.ui.search_entry.text().as_str(), move |count, current| {
+            this.show_search_count(count, current);
+        });
+    }
+
+    fn search_step(&self, older: bool) {
+        if let Some((index, count)) = self.search_view().and_then(|view| view.search_step(older)) {
+            self.show_search_count(count, Some(index));
+        }
+    }
+
+    /// The search bar closed: drop the highlights and return the keyboard.
+    fn end_search(&self) {
+        let view = self.search_view();
+        self.state.borrow_mut().search_target = None;
+        self.ui.search_count.set_label("");
+        if let Some(view) = view {
+            view.clear_search();
+            view.area.grab_focus();
+        }
+    }
+
+    fn connect_search(&self) {
+        let this = self.clone();
+        self.ui.search_entry.connect_search_changed(move |_| this.run_search());
+        // Enter walks back through history, as in a pager; Shift+Enter forward.
+        let this = self.clone();
+        self.ui.search_entry.connect_activate(move |_| this.search_step(true));
+        let this = self.clone();
+        self.ui.search_entry.connect_next_match(move |_| this.search_step(false));
+        let this = self.clone();
+        self.ui.search_entry.connect_previous_match(move |_| this.search_step(true));
+        let keys = gtk::EventControllerKey::new();
+        let this = self.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            if enter && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                this.search_step(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.ui.search_entry.add_controller(keys);
+        let this = self.clone();
+        self.ui.search_bar.connect_search_mode_enabled_notify(move |bar| {
+            if !bar.is_search_mode() {
+                this.end_search();
+            }
+        });
+    }
+
     fn copy(&self) {
         let state = self.state.borrow();
         let text = state
@@ -643,6 +763,75 @@ impl Window {
             backend.run(move |client| {
                 client.current_session().workspace(id).rename(name).map(drop)
             });
+        });
+        dialog.present(Some(&self.ui.window));
+    }
+
+    /// Lets the user pick the Claude Code profile for the selected workspace
+    /// and the one workspaces without their own choice use.
+    fn choose_claude_account(&self) {
+        let Some((id, name)) = self.selected_workspace() else { return };
+        let workspace = id.as_str().to_owned();
+        let profiles = accounts::profiles();
+        let (current, default) = {
+            let state = self.state.borrow();
+            (state.accounts.workspaces.get(&workspace).cloned(), state.accounts.default.clone())
+        };
+        // Row 0 is "no choice"; the profiles follow in order.
+        let dropdown = |first: &str, chosen: Option<&String>| {
+            let mut labels = vec![first.to_owned()];
+            labels.extend(profiles.iter().map(|profile| {
+                format!("{} ({})", profile.name, shorten_home(&profile.dir))
+            }));
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let dropdown = gtk::DropDown::from_strings(&labels);
+            let index = chosen
+                .and_then(|dir| profiles.iter().position(|profile| &profile.dir == dir))
+                .map_or(0, |index| index + 1);
+            dropdown.set_selected(index as u32);
+            dropdown
+        };
+        let own = dropdown("Standardkontoen", current.as_ref());
+        let fallback = dropdown("Claudes egen (ingen valgt)", default.as_ref());
+        let grid = gtk::Grid::builder().row_spacing(8).column_spacing(12).build();
+        let caption = |text: &str| gtk::Label::builder().label(text).xalign(0.0).build();
+        grid.attach(&caption("Dette workspace"), 0, 0, 1, 1);
+        grid.attach(&own, 1, 0, 1, 1);
+        grid.attach(&caption("Standardkonto"), 0, 1, 1, 1);
+        grid.attach(&fallback, 1, 1, 1, 1);
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Claude-konto for \u{201c}{name}\u{201d}"))
+            .body("Gælder næste gang claude startes i workspacets terminaler. En terminal, der selv sætter CLAUDE_CONFIG_DIR, beholder sin egen.")
+            .extra_child(&grid)
+            .close_response("cancel")
+            .default_response("save")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("save", "Gem")]);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response != "save" {
+                return;
+            }
+            let pick = |dropdown: &gtk::DropDown| {
+                (dropdown.selected() as usize)
+                    .checked_sub(1)
+                    .and_then(|index| profiles.get(index))
+                    .map(|profile| profile.dir.clone())
+            };
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                match pick(&own) {
+                    Some(dir) => state.accounts.workspaces.insert(workspace.clone(), dir),
+                    None => state.accounts.workspaces.remove(&workspace),
+                };
+                state.accounts.default = pick(&fallback);
+                state.accounts.save()
+            };
+            if let Err(error) = saved {
+                this.ui.toasts.add_toast(adw::Toast::new(&format!("Kunne ikke gemme Claude-konto: {error}")));
+            }
+            this.refresh_sidebar();
         });
         dialog.present(Some(&self.ui.window));
     }
@@ -839,6 +1028,7 @@ impl Window {
             ("Åbn mappe som workspace", "open-folder", "Ctrl+Shift+O"),
             ("Omdøb workspace", "rename-workspace", "Ctrl+Shift+R"),
             ("Luk workspace", "close-workspace", ""),
+            ("Claude-konto for workspace", "claude-account", ""),
             ("Split højre", "split-right", "Ctrl+Shift+D"),
             ("Split ned", "split-down", "Ctrl+Shift+E"),
             ("Ny fane", "new-tab", "Ctrl+Shift+T"),
@@ -848,6 +1038,7 @@ impl Window {
             ("Fokus højre", "focus-right", "Ctrl+Shift+→"),
             ("Fokus op", "focus-up", "Ctrl+Shift+↑"),
             ("Fokus ned", "focus-down", "Ctrl+Shift+↓"),
+            ("Søg i terminalen", "find", "Ctrl+Shift+F"),
             ("Kopiér markering", "copy", "Ctrl+Shift+C"),
             ("Indsæt", "paste", "Ctrl+Shift+V"),
             ("Vis notifikationer", "show-notifications", "Ctrl+Shift+I"),
@@ -1189,7 +1380,8 @@ impl Window {
     fn refresh_sidebar(&self) {
         let mut state = self.state.borrow_mut();
         let tree = &state.tree;
-        let rows: Vec<(String, String, String, usize, Option<AgentState>)> = tree
+        let accounts = &state.accounts;
+        let rows: Vec<(String, String, String, usize, Option<AgentState>, String)> = tree
             .workspaces_sorted()
             .into_iter()
             .map(|workspace| {
@@ -1212,7 +1404,8 @@ impl Window {
                         }
                     }
                 }
-                (id, workspace.name.clone(), shorten_home(&cwd), unread, agent)
+                let account = accounts.effective(&id).map(accounts::profile_name).unwrap_or_default();
+                (id, workspace.name.clone(), shorten_home(&cwd), unread, agent, account)
             })
             .collect();
         let total_unread: usize = rows.iter().map(|row| row.3).sum();
@@ -1242,11 +1435,20 @@ impl Window {
             return;
         }
         self.ui.sidebar.remove_all();
-        for (id, name, cwd, unread, agent) in rows {
+        for (id, name, cwd, unread, agent, account) in rows {
             let name_label = gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).build();
             name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             top.append(&name_label);
+            if !account.is_empty() {
+                top.append(
+                    &gtk::Label::builder()
+                        .label(&account)
+                        .tooltip_text(format!("Claude-konto: {account}"))
+                        .css_classes(["tm-account"])
+                        .build(),
+                );
+            }
             if unread > 0 {
                 top.append(
                     &gtk::Label::builder().label(format!("● {unread}")).css_classes(["tm-unread"]).build(),

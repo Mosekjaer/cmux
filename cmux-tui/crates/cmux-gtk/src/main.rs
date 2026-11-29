@@ -3,12 +3,14 @@
 //! The session (`cmux-tui server`) owns terminals, layout and history. This
 //! process only presents them, so closing the window never ends a terminal.
 
+mod accounts;
 mod backend;
 mod browser;
 mod browser_provider;
 mod keys;
 mod model;
 mod palette;
+mod search;
 mod settings;
 mod terminal;
 mod window;

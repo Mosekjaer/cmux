@@ -8,9 +8,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cmux::{
-    InputModifier, MouseButton, RenderCursor, RenderCursorStyle, RenderRow, RenderRun,
-    RenderUnderline, Size, TerminalAttachmentItem, TerminalId, TerminalKeysOptions,
-    TerminalMouseKind, TerminalMouseOptions,
+    InputModifier, MouseButton, ReadHistoryOptions, ReadScreenOptions, RenderCursor,
+    RenderCursorStyle, RenderRow, RenderRun, RenderUnderline, Size,
+    TerminalAttachmentItem, TerminalId, TerminalKeysOptions, TerminalMouseKind,
+    TerminalMouseOptions,
 };
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib, pango};
@@ -19,6 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::backend::{Backend, TerminalLink};
 use crate::keys;
+use crate::search::{self, Match};
 
 type Rgb = (f64, f64, f64);
 
@@ -43,6 +45,20 @@ struct State {
     /// Anchor and head of the local text selection, as (column, row) cells.
     selection: Option<((usize, usize), (usize, usize))>,
     pointer: (f64, f64),
+    /// Rows of scrollback above the screen.
+    scrollback: u64,
+    /// Rows the view is scrolled back from the live bottom. The session does
+    /// not scroll a row-rendered attachment, so the view pages through the
+    /// scrollback itself.
+    back: u64,
+    /// Styled scrollback rows fetched for the scrolled view;
+    /// `history_start` is the absolute row of the first.
+    history: Vec<Vec<RenderRun>>,
+    history_start: u64,
+    history_loading: bool,
+    /// Search matches by absolute row, oldest first, and the selected one.
+    matches: Vec<Match>,
+    current_match: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -78,6 +94,13 @@ impl TerminalView {
             ended: None,
             selection: None,
             pointer: (0.0, 0.0),
+            scrollback: 0,
+            back: 0,
+            history: Vec::new(),
+            history_start: 0,
+            history_loading: false,
+            matches: Vec::new(),
+            current_match: None,
         }));
         let view = Self { area, state };
         view.connect_draw();
@@ -96,10 +119,14 @@ impl TerminalView {
                 state.rows = vec![Vec::new(); usize::from(render.size.rows)];
                 state.put_rows(render.rows);
                 state.cursor = Some(render.cursor);
+                state.set_scrollback(u64::from(render.scrollback_rows));
             }
             TerminalAttachmentItem::Patch { render, .. } => {
                 if let Some(size) = render.size {
                     state.size = size;
+                }
+                if let Some(rows) = render.scrollback_rows {
+                    state.set_scrollback(u64::from(rows));
                 }
                 if let Some(color) = render.default_fg.as_ref() {
                     state.fg = parse_color(color.as_str()).unwrap_or(DEFAULT_FG);
@@ -119,6 +146,7 @@ impl TerminalView {
             TerminalAttachmentItem::Scroll { .. } | TerminalAttachmentItem::Unknown { .. } => {}
         }
         drop(state);
+        self.load_history();
         self.area.queue_draw();
     }
 
@@ -147,7 +175,7 @@ impl TerminalView {
         let (start, end) = ordered(state.selection?);
         let mut lines = Vec::new();
         for row in start.1..=end.1 {
-            let cells = row_cells(state.rows.get(row).map_or(&[][..], Vec::as_slice));
+            let cells = row_cells(state.view_row(row));
             let from = if row == start.1 { start.0 } else { 0 };
             let to = if row == end.1 { end.0 + 1 } else { cells.len() };
             let line: String =
@@ -155,6 +183,222 @@ impl TerminalView {
             lines.push(line.trim_end().to_owned());
         }
         Some(lines.join("\n")).filter(|text| !text.is_empty())
+    }
+
+    /// Searches the scrollback and the screen for `query`. `done` gets the
+    /// number of matches and the position of the selected one (the newest).
+    pub fn search(&self, query: &str, done: impl Fn(usize, Option<usize>) + 'static) {
+        let query = query.to_owned();
+        if query.is_empty() {
+            self.clear_search();
+            done(0, None);
+            return;
+        }
+        let (results, results_rx) = async_channel::bounded(1);
+        {
+            let state = self.state.borrow();
+            let id = state.id.clone();
+            state.backend.run(move |client| {
+                let terminal = client.current_session().terminal(id);
+                // Scrollback comes newest page first; `next` is the first row
+                // of the page, and the page before it ends there.
+                let mut pages = Vec::new();
+                let mut before = None;
+                loop {
+                    let page = terminal.read_history(ReadHistoryOptions {
+                        before,
+                        limit: Some(10_000),
+                        styled: Some(false),
+                    })?;
+                    let (start, next) = (page.start, page.next);
+                    pages.push(page);
+                    match next {
+                        Some(next) if next > 0 && start > 0 => before = Some(next),
+                        _ => break,
+                    }
+                }
+                let mut lines: Vec<String> = Vec::new();
+                for page in pages.into_iter().rev() {
+                    for row in page.rows {
+                        lines.push(row.runs.iter().map(|run| run.text.as_str()).collect());
+                    }
+                }
+                let scrollback = lines.len() as u64;
+                let screen = terminal.read_screen(ReadScreenOptions)?;
+                lines.extend(screen.text.lines().map(str::to_owned));
+                let matches = search::find_all(lines.iter().map(String::as_str), &query);
+                let _ = results.send_blocking((scrollback, matches));
+                Ok(())
+            });
+        }
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let Ok((scrollback, matches)) = results_rx.recv().await else {
+                return;
+            };
+            let count = matches.len();
+            let current = count.checked_sub(1);
+            {
+                let mut state = this.state.borrow_mut();
+                // Rows are numbered against the scrollback length read with them.
+                let shift = state.scrollback as i64 - scrollback as i64;
+                state.matches = matches
+                    .into_iter()
+                    .filter_map(|found| {
+                        let row = u64::try_from(found.row as i64 + shift).ok()?;
+                        Some(Match { row, ..found })
+                    })
+                    .collect();
+                state.current_match = current;
+            }
+            this.show_current_match();
+            done(count, current);
+        });
+    }
+
+    /// Selects the next older (`older`) or newer match, wrapping around.
+    /// Returns the selected position and the number of matches.
+    pub fn search_step(&self, older: bool) -> Option<(usize, usize)> {
+        let position = {
+            let mut state = self.state.borrow_mut();
+            let count = state.matches.len();
+            if count == 0 {
+                return None;
+            }
+            let current = state.current_match.unwrap_or(count - 1);
+            let next = if older { (current + count - 1) % count } else { (current + 1) % count };
+            state.current_match = Some(next);
+            (next, count)
+        };
+        self.show_current_match();
+        Some(position)
+    }
+
+    pub fn clear_search(&self) {
+        let mut state = self.state.borrow_mut();
+        state.matches.clear();
+        state.current_match = None;
+        drop(state);
+        self.area.queue_draw();
+    }
+
+    /// Scrolls the view so the selected match is on screen.
+    fn show_current_match(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            let found = state.current_match.and_then(|index| state.matches.get(index)).copied();
+            if let Some(found) = found {
+                let rows = u64::from(state.size.rows);
+                let top = state.view_top();
+                if found.row < top || found.row >= top + rows {
+                    let wanted = found.row.saturating_sub(rows / 2).min(state.scrollback);
+                    state.back = state.scrollback - wanted;
+                }
+            }
+        }
+        self.load_history();
+        self.area.queue_draw();
+    }
+
+    /// Scrolls the view by `delta` rows; negative moves back in history.
+    pub fn scroll_by(&self, delta: i64) {
+        {
+            let mut state = self.state.borrow_mut();
+            let back = (state.back as i64 - delta).clamp(0, state.scrollback as i64) as u64;
+            if back == state.back {
+                return;
+            }
+            state.back = back;
+            state.selection = None;
+        }
+        self.load_history();
+        self.area.queue_draw();
+    }
+
+    /// Returns the view to the live screen.
+    fn snap_to_bottom(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.back == 0 {
+            return;
+        }
+        state.back = 0;
+        state.selection = None;
+        drop(state);
+        self.area.queue_draw();
+    }
+
+    /// Fetches the scrollback rows the scrolled view needs. One request runs
+    /// at a time; the result decides whether another is due.
+    fn load_history(&self) {
+        let (id, backend, top) = {
+            let mut state = self.state.borrow_mut();
+            if state.history_loading || !state.needs_history() {
+                return;
+            }
+            state.history_loading = true;
+            (state.id.clone(), state.backend.clone(), state.view_top())
+        };
+        let (results, results_rx) = async_channel::bounded(1);
+        backend.run(move |client| {
+            let terminal = client.current_session().terminal(id);
+            // Pages arrive newest first; keep reading until the view's top
+            // row is covered.
+            let mut pages = Vec::new();
+            let mut before = None;
+            let fetched = loop {
+                let page = match terminal.read_history(ReadHistoryOptions {
+                    before,
+                    limit: Some(10_000),
+                    styled: Some(true),
+                }) {
+                    Ok(page) => page,
+                    Err(error) => break Err(error),
+                };
+                let (start, next) = (page.start, page.next);
+                pages.push(page);
+                match next {
+                    Some(next) if start > top && next > 0 => before = Some(next),
+                    _ => break Ok(start),
+                }
+            };
+            match fetched {
+                Ok(start) => {
+                    let rows: Vec<Vec<RenderRun>> = pages
+                        .into_iter()
+                        .rev()
+                        .flat_map(|page| page.rows.into_iter().map(|row| row.runs))
+                        .collect();
+                    let _ = results.send_blocking(Some((start, rows)));
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = results.send_blocking(None);
+                    Err(error)
+                }
+            }
+        });
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let fetched = results_rx.recv().await.ok().flatten();
+            let retry = {
+                let mut state = this.state.borrow_mut();
+                state.history_loading = false;
+                match fetched {
+                    Some((start, rows)) => {
+                        state.history_start = start;
+                        state.history = rows;
+                        // Output that arrived meanwhile makes the rows stale.
+                        state.needs_history()
+                            && state.history_start + state.history.len() as u64 != state.scrollback
+                    }
+                    None => false,
+                }
+            };
+            this.area.queue_draw();
+            if retry {
+                this.load_history();
+            }
+        });
     }
 
     pub fn ended(&self, error: Option<String>) {
@@ -220,9 +464,10 @@ impl TerminalView {
     fn connect_input(&self, on_focus: Rc<dyn Fn(&str)>) {
         let input_method = gtk::IMMulticontext::new();
         input_method.set_client_widget(Some(&self.area));
-        let state = self.state.clone();
+        let this = self.clone();
         input_method.connect_commit(move |_, text| {
-            let state = state.borrow();
+            this.snap_to_bottom();
+            let state = this.state.borrow();
             let id = state.id.clone();
             let text = text.to_owned();
             state.backend.run(move |client| {
@@ -232,7 +477,7 @@ impl TerminalView {
 
         let key_controller = gtk::EventControllerKey::new();
         key_controller.set_im_context(Some(&input_method));
-        let state = self.state.clone();
+        let this = self.clone();
         key_controller.connect_key_pressed(move |_, key, _, modifiers| {
             let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
@@ -240,10 +485,17 @@ impl TerminalView {
             if ctrl && shift && key.to_unicode().is_some_and(char::is_alphabetic) {
                 return glib::Propagation::Proceed;
             }
+            // Shift+PageUp/PageDown page through the scrollback.
+            if shift && !ctrl && matches!(key, gdk::Key::Page_Up | gdk::Key::Page_Down) {
+                let page = i64::from(this.state.borrow().size.rows.max(2)) - 1;
+                this.scroll_by(if key == gdk::Key::Page_Up { -page } else { page });
+                return glib::Propagation::Stop;
+            }
             let Some(chord) = keys::chord(key, modifiers) else {
                 return glib::Propagation::Proceed;
             };
-            let state = state.borrow();
+            this.snap_to_bottom();
+            let state = this.state.borrow();
             let id = state.id.clone();
             state.backend.run(move |client| {
                 client
@@ -346,17 +598,24 @@ impl TerminalView {
         let scroll = gtk::EventControllerScroll::new(
             gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
         );
-        let state = self.state.clone();
+        let this = self.clone();
         scroll.connect_scroll(move |controller, _, dy| {
             let delta_rows = (dy * 3.0).round() as i32;
             if delta_rows == 0 {
                 return glib::Propagation::Proceed;
             }
-            let state = state.borrow();
+            let modifiers = controller.current_event_state();
+            let state = this.state.borrow();
+            // With scrollback the wheel pages through it, and Shift forces
+            // that. Without (a full-screen program), the session passes the
+            // wheel to the program.
+            if state.scrollback > 0 || modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                drop(state);
+                this.scroll_by(i64::from(delta_rows));
+                return glib::Propagation::Stop;
+            }
             let cell = state.cell_at(state.pointer.0, state.pointer.1);
-            let modifiers = input_modifiers(controller.current_event_state());
-            // The session decides what a wheel means for this terminal: a
-            // report to a mouse-aware program, or scrolling its history.
+            let modifiers = input_modifiers(modifiers);
             state.send_mouse(TerminalMouseKind::Wheel, cell, None, Some(delta_rows), &modifiers);
             glib::Propagation::Stop
         });
@@ -393,6 +652,39 @@ impl State {
         self.backend.run(move |client| {
             client.current_session().terminal(id).mouse(options).map(drop)
         });
+    }
+
+    /// The absolute row shown on the view's first line.
+    fn view_top(&self) -> u64 {
+        self.scrollback - self.back
+    }
+
+    /// Records the scrollback length. A scrolled view keeps showing the same
+    /// rows while new output arrives below it.
+    fn set_scrollback(&mut self, rows: u64) {
+        if self.back > 0 && rows > self.scrollback {
+            self.back += rows - self.scrollback;
+        }
+        self.scrollback = rows;
+        self.back = self.back.min(rows);
+    }
+
+    /// The runs on view line `line`: a scrollback row while scrolled back
+    /// (empty until it is fetched), else a row of the live screen.
+    fn view_row(&self, line: usize) -> &[RenderRun] {
+        let row = self.view_top() + line as u64;
+        let runs = match row.checked_sub(self.scrollback) {
+            Some(screen) => self.rows.get(screen as usize),
+            None => row.checked_sub(self.history_start).and_then(|at| self.history.get(at as usize)),
+        };
+        runs.map_or(&[][..], Vec::as_slice)
+    }
+
+    /// Whether the fetched scrollback lacks rows the scrolled view shows.
+    fn needs_history(&self) -> bool {
+        self.back > 0
+            && (self.view_top() < self.history_start
+                || self.history_start + self.history.len() as u64 != self.scrollback)
     }
 
     fn put_rows(&mut self, rows: Vec<RenderRow>) {
@@ -472,7 +764,8 @@ fn draw(
     let mut bold_italic = bold.clone();
     bold_italic.set_style(pango::Style::Italic);
 
-    for (row_index, runs) in state.rows.iter().enumerate() {
+    for row_index in 0..usize::from(state.size.rows) {
+        let runs = state.view_row(row_index);
         let y = row_index as f64 * cell_height;
         let mut column = 0usize;
         for run in runs {
@@ -548,10 +841,34 @@ fn draw(
         cr.fill()?;
     }
 
-    if let Some(cursor) = state.cursor.as_ref().filter(|cursor| cursor.visible) {
+    let top = state.view_top();
+    for (index, found) in state.matches.iter().enumerate() {
+        let Some(row) = found.row.checked_sub(top).filter(|row| *row < u64::from(state.size.rows))
+        else {
+            continue;
+        };
+        if state.current_match == Some(index) {
+            cr.set_source_rgba(1.0, 0.6, 0.1, 0.6);
+        } else {
+            cr.set_source_rgba(1.0, 0.85, 0.2, 0.3);
+        }
+        cr.rectangle(
+            found.col as f64 * cell_width,
+            row as f64 * cell_height,
+            found.len as f64 * cell_width,
+            cell_height,
+        );
+        cr.fill()?;
+    }
+
+    // The cursor belongs to the live screen and moves down with it.
+    let cursor = state.cursor.as_ref().filter(|cursor| {
+        cursor.visible && u64::from(cursor.y) + state.back < u64::from(state.size.rows)
+    });
+    if let Some(cursor) = cursor {
         let color = cursor.color.as_ref().and_then(|c| parse_color(c.as_str())).unwrap_or(state.fg);
         let x = f64::from(cursor.x) * cell_width;
-        let y = f64::from(cursor.y) * cell_height;
+        let y = (u64::from(cursor.y) + state.back) as f64 * cell_height;
         cr.set_source_rgba(color.0, color.1, color.2, 0.75);
         if !focused {
             cr.set_line_width(1.0);

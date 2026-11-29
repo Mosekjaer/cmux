@@ -32,6 +32,8 @@ export CMUX="$engine --session $session"
 # A private data dir keeps the test's Chrome profile apart from the user's.
 data="$(mktemp -d)"
 export XDG_DATA_HOME="$data"
+# Settings and account choices of a test never touch the user's.
+export XDG_CONFIG_HOME="${LIMUX_TEST_CONFIG:-$data/config}"
 export LIMUX_APP_ID="com.mosekjaer.Limux.Test$$"
 export LIMUX_BIN="$root/target/debug/limux"
 xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
