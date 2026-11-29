@@ -631,6 +631,8 @@ impl Window {
             .build();
         dialog.add_responses(&[("cancel", "Annullér"), ("rename", "Omdøb")]);
         dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        // Without this the default button has the keyboard and typing is lost.
+        dialog.set_focus(Some(&entry));
         let backend = self.state.borrow().backend.clone();
         dialog.connect_response(None, move |_, response| {
             let name = entry.text().trim().to_owned();
@@ -731,6 +733,8 @@ impl Window {
             .build();
         dialog.add_responses(&[("cancel", "Annullér"), ("rename", "Omdøb")]);
         dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        // Without this the default button has the keyboard and typing is lost.
+        dialog.set_focus(Some(&entry));
         let backend = self.state.borrow().backend.clone();
         dialog.connect_response(None, move |_, response| {
             if response != "rename" {

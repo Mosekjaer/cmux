@@ -29,17 +29,17 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 |---|---|---|
 | Workspaces in a sidebar | done | Ctrl+Shift+N creates one; rows show name, directory, unread count |
 | Open a folder as a workspace | done | `limux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
-| Rename and close workspace | partial | dialogs and actions exist (Ctrl+Shift+R, menu); not exercised by a UI test |
+| Rename and close workspace | done | Ctrl+Shift+R, typed `alfa`, Enter: `workspace list` showed `alfa`. "Luk workspace" from the palette and a click on the confirm button left no workspace |
 | Reorder workspaces by drag | missing | |
 | Splits | done | Ctrl+Shift+D / E; keyboard focus moves to the new pane; new pane starts in the focused shell's directory |
-| Divider drag stored in the session | partial | `pane.split_ratio.set` is sent on drag; not exercised by a UI test |
+| Divider drag stored in the session | done | dragging the divider 180 px left changed the split ratio in `screen list` from 0.5 to 0.317 |
 | Directional focus | done | Ctrl+Shift+Left after two splits moved typing to the left pane |
-| Tabs in a pane | partial | new tab, switch by click, close (Ctrl+Shift+W); no close button on the tab, no rename, no drag between panes |
+| Tabs in a pane | partial | new tab, switch by click, close (Ctrl+Shift+W, close button); double-click on a tab renamed it to `beta`; no drag between panes |
 | Terminal rendering | done | colours, bold, italic, underline, inverse, CJK, emoji, 16-colour palette rendered from the session's render stream |
 | Keyboard input | done | text through the input method, named keys and Ctrl/Alt chords through the session's encoder |
-| Paste | partial | Ctrl+Shift+V writes the clipboard text; `terminal.input.write` has no bracketed-paste flag, so text with more than one line is confirmed in a dialog first (dialog not exercised by a UI test) |
+| Paste | partial | Ctrl+Shift+V writes the clipboard text; `terminal.input.write` has no bracketed-paste flag, so text with more than one line is confirmed in a dialog first: two copied lines reached `cat` after a click on "Indsæt", and Enter in the dialog cancels |
 | Selection and copy | done | drag selects, Ctrl+Shift+C copies, pasted back in the same test |
-| Mouse in terminal programs | partial | clicks and wheel are sent with `terminal.input.mouse`; drag is always a local selection, and nothing was tested inside vim or htop |
+| Mouse in terminal programs | partial | with SGR mouse reporting on, a click produced `<0;24;13M` and `m` and a wheel notch three `<64;24;13M`; drag is always a local selection, and vim and htop themselves were not run |
 | Scrollback | done | wheel moved the view into history (`seq 200` showed 163 to 181) |
 | Search in terminal | missing | |
 | Notification rings and panel | done | unread dot on tab, ring on pane, count on workspace row and header; Ctrl+Shift+J jumped to the terminal and cleared the count |
@@ -47,7 +47,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; hooks now report, but the rows were not observed in the window with a running agent |
 | Agent hooks for Claude Code | done | `env -u CLAUDE_CONFIG_DIR cmux agent hook install claude` wrote `~/.claude/settings.json`, which the `~/.claude-5x` profile shares through a symlink; `claude -p` in an engine terminal produced the notification "Claude finished". Outside an engine terminal the command is a no-op, except inside tmux, where it starts the installed helper |
 | Browser panes | done | Ctrl+Shift+L, typed `example.com`, the page rendered in the pane through headless Google Chrome leased with `register-browser-provider` |
-| Browser input | partial | pointer, wheel, key and text are sent; only address-bar navigation was verified |
+| Browser input | done | on a local test page a click focused a text field and typed `abc` appeared in it; the tab shows the address, not the page title |
 | Browser automation for agents | partial | the engine owns the pages, so its browser operations apply; not exercised with an agent |
 | Command palette | done | Ctrl+Shift+P, typed `split n`, Enter: the pane count went from 1 to 2 |
 | Settings window | missing | font, theme and shortcuts are fixed in code |
@@ -72,6 +72,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
   `PS0`, and Ghostty's `${ __ghostty_preexec_hook; }` is then printed
   literally before each command's output. The systemd unit clears the
   variable; `cmux-tui server start` from GNOME Terminal still shows it.
+- One wheel notch sends three wheel events to a program with mouse reporting.
 - Wide glyphs from fallback fonts sit slightly below the baseline.
 - Drawing speed is not measured.
 

@@ -103,8 +103,17 @@ pub fn present(parent: &adw::ApplicationWindow, entries: Vec<Entry>) {
     };
     let activate_list = list.clone();
     let activate_run = run.clone();
-    search.connect_activate(move |_| {
-        if let Some(row) = activate_list.selected_row() {
+    let activate_entries = entries.clone();
+    search.connect_activate(move |search| {
+        // The filter and the selection follow the text with a delay, so Enter
+        // right after typing must not trust a selection made for older text.
+        let text = search.text();
+        let shown = |row: &gtk::ListBoxRow| {
+            let index: usize = row.widget_name().parse().unwrap_or(usize::MAX);
+            activate_entries.get(index).is_some_and(|entry| matches(text.as_str(), &entry.label))
+        };
+        let first = || (0..).map_while(|index| activate_list.row_at_index(index)).find(|row| shown(row));
+        if let Some(row) = activate_list.selected_row().filter(|row| shown(row)).or_else(first) {
             activate_run(&row);
         }
     });
