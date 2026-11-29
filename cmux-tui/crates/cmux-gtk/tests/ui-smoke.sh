@@ -39,7 +39,7 @@ export XDG_CONFIG_HOME="${LIMUX_TEST_CONFIG:-$data/config}"
 # without both.
 if [ -z "${LIMUX_TEST_CONFIG:-}" ]; then
   mkdir -p "$XDG_CONFIG_HOME/limux"
-  echo '{"ask_claude_account": false, "auto_claude": false}' > "$XDG_CONFIG_HOME/limux/settings.json"
+  echo '{"ask_claude_account": false, "auto_claude": false, "auto_claude_tabs": false}' > "$XDG_CONFIG_HOME/limux/settings.json"
 fi
 export LIMUX_APP_ID="com.mosekjaer.Limux.Test$$"
 export LIMUX_BIN="$root/target/debug/limux"

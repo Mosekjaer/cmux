@@ -840,13 +840,8 @@ impl Window {
             state.backend.run(move |client| {
                 let session = client.current_session();
                 for screen in session.workspace(id).screens()? {
-                    for pane in screen.panes()? {
-                        for tab in pane.tabs()? {
-                            if let TabContentId::Terminal(terminal) = tab.refresh()?.content_id {
-                                // The shell reads this once it is up.
-                                return session.terminal(terminal).write_text("claude\n").map(drop);
-                            }
-                        }
+                    if let Some(pane) = screen.panes()?.first() {
+                        return start_claude_in(client, pane);
                     }
                 }
                 Ok(())
@@ -1024,8 +1019,10 @@ impl Window {
             Direction::Left | Direction::Right => Size { cols: (size.cols / 2).max(2), ..size },
             Direction::Up | Direction::Down => Size { rows: (size.rows / 2).max(1), ..size },
         });
+        let claude = self.state.borrow().settings.auto_claude_tabs;
         self.state.borrow().backend.run(move |client| {
-            path.handle(client)
+            let pane = path
+                .handle(client)
                 .split(SplitOptions {
                     direction,
                     ratio: None,
@@ -1033,8 +1030,9 @@ impl Window {
                     cwd,
                     size,
                     correlation_key: None,
-                })
-                .map(drop)
+                })?
+                .resource;
+            if claude { start_claude_in(client, &pane) } else { Ok(()) }
         });
     }
 
@@ -1282,14 +1280,17 @@ impl Window {
     fn new_tab_in(&self, path: PanePath) {
         let size = self.focused_size();
         let cwd = self.focused_cwd();
+        let claude = self.state.borrow().settings.auto_claude_tabs;
         self.state.borrow().backend.run(move |client| {
-            path.handle(client)
+            let terminal = path
+                .handle(client)
                 .create_terminal(TerminalCreateOptions {
                     cwd,
                     size,
                     ..TerminalCreateOptions::default()
-                })
-                .map(drop)
+                })?
+                .resource;
+            if claude { terminal.write_text("claude\n").map(drop) } else { Ok(()) }
         });
     }
 
@@ -1367,14 +1368,20 @@ impl Window {
             state.tree.screen_of(id.as_str()).map(|screen| screen.id.clone())
         };
         let size = self.focused_size();
+        let claude = self.state.borrow().settings.auto_claude;
         self.state.borrow().backend.run(move |client| {
             let workspace = client.current_session().workspace(id);
-            match screen {
-                Some(screen) => workspace
-                    .screen(screen)
-                    .create_pane(CreatePaneOptions { cwd: None, size, correlation_key: None })
-                    .map(drop),
-                None => workspace.create_screen(CreateScreenOptions::default()).map(drop),
+            let screen = match screen {
+                Some(screen) => {
+                    let screen = workspace.screen(screen);
+                    screen.create_pane(CreatePaneOptions { cwd: None, size, correlation_key: None })?;
+                    screen
+                }
+                None => workspace.create_screen(CreateScreenOptions::default())?.resource,
+            };
+            match screen.panes()?.first() {
+                Some(pane) if claude => start_claude_in(client, pane),
+                _ => Ok(()),
             }
         });
     }
@@ -2566,6 +2573,18 @@ impl Window {
             .build()
             .upcast()
     }
+}
+
+/// Types `claude` into the first terminal of a pane. The session's `claude`
+/// shim picks the account of the workspace the terminal is in.
+fn start_claude_in(client: &Client, pane: &Pane) -> cmux::Result<()> {
+    for tab in pane.tabs()? {
+        if let TabContentId::Terminal(terminal) = tab.refresh()?.content_id {
+            // The shell reads this once it is up.
+            return client.current_session().terminal(terminal).write_text("claude\n").map(drop);
+        }
+    }
+    Ok(())
 }
 
 fn agent_state(tree: &Tree, terminal: &str) -> Option<AgentState> {

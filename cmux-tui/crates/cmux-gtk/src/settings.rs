@@ -53,6 +53,8 @@ pub struct Settings {
     pub ask_claude_account: bool,
     /// Start `claude` in the first terminal of a workspace made in Limux.
     pub auto_claude: bool,
+    /// Start `claude` in new tabs and splits as well.
+    pub auto_claude_tabs: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +66,7 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             ask_claude_account: true,
             auto_claude: true,
+            auto_claude_tabs: true,
         }
     }
 }
@@ -100,6 +103,7 @@ impl Settings {
                 .collect(),
             ask_claude_account: value["ask_claude_account"].as_bool().unwrap_or(true),
             auto_claude: value["auto_claude"].as_bool().unwrap_or(true),
+            auto_claude_tabs: value["auto_claude_tabs"].as_bool().unwrap_or(true),
         }
     }
 
@@ -115,6 +119,7 @@ impl Settings {
             "shortcuts": self.shortcuts,
             "ask_claude_account": self.ask_claude_account,
             "auto_claude": self.auto_claude,
+            "auto_claude_tabs": self.auto_claude_tabs,
         });
         std::fs::write(path, format!("{value:#}\n"))
     }

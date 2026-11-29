@@ -104,7 +104,7 @@ impl Window {
         claude_group.add(&ask_row);
         let auto_row = adw::SwitchRow::builder()
             .title("Start claude i nye workspaces")
-            .subtitle("I workspacets første terminal. Nye faner og splits er altid en shell")
+            .subtitle("I workspacets første terminal, med workspacets konto")
             .active(self.state.borrow().settings.auto_claude)
             .build();
         let this = self.clone();
@@ -117,6 +117,21 @@ impl Window {
             this.report_save(saved);
         });
         claude_group.add(&auto_row);
+        let tabs_row = adw::SwitchRow::builder()
+            .title("Start claude i nye faner og splits")
+            .subtitle("Med workspacets konto. Slå fra for at få en almindelig shell")
+            .active(self.state.borrow().settings.auto_claude_tabs)
+            .build();
+        let this = self.clone();
+        tabs_row.connect_active_notify(move |row| {
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                state.settings.auto_claude_tabs = row.is_active();
+                state.settings.save()
+            };
+            this.report_save(saved);
+        });
+        claude_group.add(&tabs_row);
         page.add(&claude_group);
         page
     }
