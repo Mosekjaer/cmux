@@ -30,51 +30,56 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Workspaces in a sidebar | done | Ctrl+Shift+N creates one; rows show name, directory, unread count |
 | Open a folder as a workspace | done | `limux /usr/share/doc` in a second process created workspace `doc` with one pane in that directory |
 | Rename and close workspace | done | Ctrl+Shift+R, typed `alfa`, Enter: `workspace list` showed `alfa`. "Luk workspace" from the palette and a click on the confirm button left no workspace |
-| Reorder workspaces by drag | missing | |
+| Reorder workspaces by drag | done | dragging the second row onto the first swapped `workspace-1` and `workspace-2` in `workspace list` |
 | Splits | done | Ctrl+Shift+D / E; keyboard focus moves to the new pane; new pane starts in the focused shell's directory |
 | Divider drag stored in the session | done | dragging the divider 180 px left changed the split ratio in `screen list` from 0.5 to 0.317 |
 | Directional focus | done | Ctrl+Shift+Left after two splits moved typing to the left pane |
-| Tabs in a pane | partial | new tab, switch by click, close (Ctrl+Shift+W, close button); double-click on a tab renamed it to `beta`; no drag between panes |
+| Tabs in a pane | done | new tab, switch by click, close (Ctrl+Shift+W, close button); double-click renamed a tab to `gamma`; dragging a tab from the left pane to the right pane's tab bar moved it there (`tab list` showed pane and index change) |
 | Terminal rendering | done | colours, bold, italic, underline, inverse, CJK, emoji, 16-colour palette rendered from the session's render stream |
 | Keyboard input | done | text through the input method, named keys and Ctrl/Alt chords through the session's encoder |
 | Paste | partial | Ctrl+Shift+V writes the clipboard text; `terminal.input.write` has no bracketed-paste flag, so text with more than one line is confirmed in a dialog first: two copied lines reached `cat` after a click on "Indsæt", and Enter in the dialog cancels |
 | Selection and copy | done | drag selects, Ctrl+Shift+C copies, pasted back in the same test |
-| Mouse in terminal programs | partial | with SGR mouse reporting on, a click produced `<0;24;13M` and `m` and a wheel notch three `<64;24;13M`; drag is always a local selection, and vim and htop themselves were not run |
-| Scrollback | done | wheel moved the view into history (`seq 200` showed 163 to 181) |
-| Search in terminal | missing | |
+| Mouse in terminal programs | partial | with SGR mouse reporting on, a click produced `<0;24;13M` and `m`; a wheel notch is one report, and only reaches a program on the alternate screen (elsewhere the wheel scrolls history); drag is always a local selection, and vim and htop themselves were not run |
+| Scrollback | done | the session does not scroll a row-rendered attachment, so the view pages through `terminal.history.read` itself: four wheel notches after `seq 300` showed 251 to 289; Shift+PageUp/PageDown page; typing returns to the live screen |
+| Search in terminal | done | Ctrl+Shift+F, typed `42` after `seq 300`: "2 af 3" with 142 highlighted and scrolled into view; Enter walks to older matches |
 | Notification rings and panel | done | unread dot on tab, ring on pane, count on workspace row and header; Ctrl+Shift+J jumped to the terminal and cleared the count |
 | Desktop notifications | partial | sent through `GNotification` with a click action; not observed on the live desktop, since the tests run on Xvfb |
-| Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; hooks now report, but the rows were not observed in the window with a running agent |
+| Agent state in the sidebar | partial | shows "agent venter på dig" / "agent arbejder" from `agent` records; a running Claude was registered as `idle` with its session id, but the two labels were not observed in the window |
 | Agent hooks for Claude Code | done | `env -u CLAUDE_CONFIG_DIR cmux agent hook install claude` wrote `~/.claude/settings.json`, which the `~/.claude-5x` profile shares through a symlink; `claude -p` in an engine terminal produced the notification "Claude finished". Outside an engine terminal the command is a no-op, except inside tmux, where it starts the installed helper |
 | Browser panes | done | Ctrl+Shift+L, typed `example.com`, the page rendered in the pane through headless Google Chrome leased with `register-browser-provider` |
 | Browser input | done | on a local test page a click focused a text field and typed `abc` appeared in it; the tab shows the address, not the page title |
 | Browser automation for agents | partial | the engine owns the pages, so its browser operations apply; not exercised with an agent |
 | Command palette | done | Ctrl+Shift+P, typed `split n`, Enter: the pane count went from 1 to 2 |
-| Settings window | missing | font, theme and shortcuts are fixed in code |
+| Settings window | done | Ctrl+comma: theme "Lyst" recoloured the window and was saved; "Split højre" was changed to Alt+D, which then split and Ctrl+Shift+D no longer did; the font button was not exercised, Ctrl+plus still saved size 13 |
 | Session restore | partial | after `server stop` and `server start` the workspace, both panes and their terminals were back; the shells are new processes |
 | Reconnect after engine loss | partial | the window shows the error page and retries every 2 s; not exercised by a UI test |
-| Multiple windows | missing | one window per process |
-| SSH and remote | missing | engine supports it; no UI |
-| Diff viewer, agent chat | missing | need the WebKitGTK pane |
-| Cloud VMs | missing | engine CLI only |
-| Plugins and sidebar plugins | missing | |
+| Multiple windows | done | Ctrl+Shift+Alt+N opened a second window on the same session (clients 4 to 7); closing it returned the count to 4 and the first window still took typing |
+| SSH and remote | done | "Forbind til SSH-vært" against a private sshd on localhost opened the remote session in its own window with its workspace and a working terminal; a dead host gave ssh's "Connection refused" in a dialog. The host needs the same `cmux-tui` build in `~/.local/bin` and key login; browser panes are off in such a window |
+| Diff viewer | done | native, not the macOS web view: Ctrl+Shift+G in a test repository listed `M a.txt` and `?? b new.txt` with the coloured diff against HEAD. Read-only: no staging, no review comments |
+| Agent chat | partial | native: Ctrl+Shift+A on a terminal with a running Claude showed its conversation from the transcript file, and a prompt sent from the chat was answered there. Claude only; tool calls are one line each; questions and permission prompts are answered in the terminal |
+| Cloud VMs | n/a | need an account with upstream's hosted service; nothing was built or tested |
+| Plugins and sidebar plugins | done | "Plugins" installed a sidebar plugin from a local git repository, "Brug" selected it, and its output appeared under the workspace list without a restart; keys typed there reached it. Agent plugins use the same dialog and were not installed in a test |
+| Claude account per workspace | done | Linux addition: "Claude-konto" stored `~/.claude-5x` for a workspace; a fake `claude` in that workspace then saw `CLAUDE_CONFIG_DIR=/home/…/.claude-5x`, saw none before the choice, and kept its own when the command set one |
 | Auto-update, menu bar extra, Finder services, iOS pairing, simulator, tunnel extension, computer use | n/a | |
 
 ## Known defects
 
-- After a pane with bash becomes narrower, the cursor is drawn about 13
-  columns left of the prompt's end until the next key press. The engine itself
-  reports that column (`terminal <id> screen read --details`). A bash started
-  with `--norc` does not show it, so it comes from readline's redraw of the
-  prompt with Ghostty's shell integration, not from the frontend.
+- After a pane with bash becomes narrower, a prompt that now wraps is drawn
+  twice: readline redraws it below the reflowed copy. The cursor itself is
+  where the engine reports it. (The earlier "cursor 13 columns left" entry
+  was this wrap, misread.)
 - If the engine is started from a VTE terminal, `VTE_VERSION` leaks to its
   shells, `/etc/profile.d/vte.sh` appends an OSC ending in a backslash to
   `PS0`, and Ghostty's `${ __ghostty_preexec_hook; }` is then printed
   literally before each command's output. The systemd unit clears the
   variable; `cmux-tui server start` from GNOME Terminal still shows it.
-- One wheel notch sends three wheel events to a program with mouse reporting.
+- A program that reads the mouse on the normal screen (not the alternate
+  one) does not get the wheel: with scrollback present the wheel scrolls it.
+- A browser tab shows its address, not the page title.
 - Wide glyphs from fallback fonts sit slightly below the baseline.
-- Drawing speed is not measured.
+- Drawing one frame took 1.1 ms on average (worst 6.3 ms) at 110x39 cells
+  under Xvfb with `LIMUX_DRAW_STATS=1`. Frames per second on the real
+  display were not measured.
 
 ## Changes to upstream code
 
@@ -85,3 +90,6 @@ Kept small so `git merge upstream/main` stays cheap:
   failing a stream; `NotificationSnapshot.read_by`; `ack_notifications` and
   `clear_notifications`. The engine at this revision sends `graphics`,
   `history_epoch` and `read_by`, which the SDK rejected.
+- `cmux-tui/crates/cmux-tui`: new `claude_account.rs`, called from
+  `claude_wrapper.rs`, sets `CLAUDE_CONFIG_DIR` from
+  `cmux-tui/claude-accounts.json` for the calling terminal's workspace.
