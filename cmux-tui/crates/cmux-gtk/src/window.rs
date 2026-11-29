@@ -23,6 +23,51 @@ use crate::accounts::{self, Accounts};
 use crate::settings::Settings;
 use crate::terminal::TerminalView;
 
+mod preferences;
+
+/// The commands of the window: label, action name and default shortcut.
+/// The palette and the shortcut settings list them in this order.
+const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Nyt workspace", "new-workspace", "<Ctrl><Shift>n"),
+    ("Åbn mappe som workspace", "open-folder", "<Ctrl><Shift>o"),
+    ("Omdøb workspace", "rename-workspace", "<Ctrl><Shift>r"),
+    ("Luk workspace", "close-workspace", ""),
+    ("Claude-konto for workspace", "claude-account", ""),
+    ("Split højre", "split-right", "<Ctrl><Shift>d"),
+    ("Split ned", "split-down", "<Ctrl><Shift>e"),
+    ("Ny fane", "new-tab", "<Ctrl><Shift>t"),
+    ("Ny browser-fane", "new-browser", "<Ctrl><Shift>l"),
+    ("Luk fane", "close-tab", "<Ctrl><Shift>w"),
+    ("Fokus venstre", "focus-left", "<Ctrl><Shift>Left"),
+    ("Fokus højre", "focus-right", "<Ctrl><Shift>Right"),
+    ("Fokus op", "focus-up", "<Ctrl><Shift>Up"),
+    ("Fokus ned", "focus-down", "<Ctrl><Shift>Down"),
+    ("Søg i terminalen", "find", "<Ctrl><Shift>f"),
+    ("Kopiér markering", "copy", "<Ctrl><Shift>c"),
+    ("Indsæt", "paste", "<Ctrl><Shift>v"),
+    ("Kommandopalet", "command-palette", "<Ctrl><Shift>p"),
+    ("Vis notifikationer", "show-notifications", "<Ctrl><Shift>i"),
+    ("Gå til nyeste ulæste", "jump-unread", "<Ctrl><Shift>j"),
+    ("Markér alle notifikationer læst", "mark-all-read", ""),
+    ("Vis eller skjul sidebar", "toggle-sidebar", "<Ctrl><Shift>b"),
+    ("Større skrift", "zoom-in", "<Ctrl>plus"),
+    ("Mindre skrift", "zoom-out", "<Ctrl>minus"),
+    ("Nulstil skriftstørrelse", "zoom-reset", "<Ctrl>0"),
+    ("Indstillinger", "preferences", "<Ctrl>comma"),
+    ("Genstart motoren", "restart-engine", ""),
+];
+
+fn default_accel(action: &str) -> &'static str {
+    COMMANDS.iter().find(|command| command.1 == action).map_or("", |command| command.2)
+}
+
+/// A shortcut as the user reads it ("Ctrl+Shift+D"), or empty for none.
+fn accel_label(accel: &str) -> String {
+    gtk::accelerator_parse(accel)
+        .map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string())
+        .unwrap_or_default()
+}
+
 const CSS: &str = "
 .tm-tabs { padding: 2px 4px; }
 .tm-tab { padding: 2px 4px 2px 10px; min-height: 0; border-radius: 6px; font-size: 0.9em; }
@@ -180,6 +225,7 @@ impl Window {
         pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
+        engine_menu.append(Some("Indstillinger"), Some("win.preferences"));
         engine_menu.append(Some("Genstart motoren"), Some("win.restart-engine"));
         menu.append_section(None, &engine_menu);
         let menu_button = gtk::MenuButton::builder()
@@ -314,6 +360,7 @@ impl Window {
             building: Rc::new(Cell::new(false)),
         };
         this.install_actions(app);
+        this.apply_theme();
         this.connect_search();
         // Closing the window ends the browser provider's Chrome.
         let closing = this.clone();
@@ -416,53 +463,70 @@ impl Window {
         }
     }
 
+    /// The shortcut of an action: the user's choice, else the default.
+    fn accel_for(&self, action: &str) -> String {
+        let state = self.state.borrow();
+        state.settings.shortcuts.get(action).cloned().unwrap_or_else(|| default_accel(action).to_owned())
+    }
+
+    /// Makes the application use the action's current shortcut.
+    fn apply_accel(&self, action: &str) {
+        let Some(app) = self.ui.window.application() else { return };
+        let chosen = self.state.borrow().settings.shortcuts.get(action).cloned();
+        let accels: Vec<String> = match (chosen, action) {
+            (Some(accel), _) => vec![accel],
+            // The keypad and the unshifted plus key zoom as well.
+            (None, "zoom-in") => vec!["<Ctrl>plus".into(), "<Ctrl>equal".into(), "<Ctrl>KP_Add".into()],
+            (None, "zoom-out") => vec!["<Ctrl>minus".into(), "<Ctrl>KP_Subtract".into()],
+            (None, _) => vec![default_accel(action).to_owned()],
+        };
+        let accels: Vec<&str> = accels.iter().map(String::as_str).filter(|a| !a.is_empty()).collect();
+        app.set_accels_for_action(&format!("win.{action}"), &accels);
+    }
+
     fn install_actions(&self, app: &adw::Application) {
-        let add = |name: &str, accel: &str, run: Box<dyn Fn(&Window)>| {
+        let add = |name: &str, run: Box<dyn Fn(&Window)>| {
             let action = gio::SimpleAction::new(name, None);
             let this = self.clone();
             action.connect_activate(move |_, _| run(&this));
             self.ui.window.add_action(&action);
-            app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+            self.apply_accel(name);
         };
-        add("new-workspace", "<Ctrl><Shift>n", Box::new(Window::new_workspace));
-        add("split-right", "<Ctrl><Shift>d", Box::new(|w| w.split(Direction::Right)));
-        add("split-down", "<Ctrl><Shift>e", Box::new(|w| w.split(Direction::Down)));
-        add("new-tab", "<Ctrl><Shift>t", Box::new(Window::new_tab));
-        add("close-tab", "<Ctrl><Shift>w", Box::new(Window::close_tab));
-        add("paste", "<Ctrl><Shift>v", Box::new(Window::paste));
-        add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
-        add("new-browser", "<Ctrl><Shift>l", Box::new(Window::new_browser));
-        add("command-palette", "<Ctrl><Shift>p", Box::new(Window::command_palette));
-        add("find", "<Ctrl><Shift>f", Box::new(Window::find));
-        add("open-folder", "<Ctrl><Shift>o", Box::new(Window::choose_folder));
-        add("zoom-in", "<Ctrl>plus", Box::new(|w| w.zoom(1.0)));
-        add("zoom-out", "<Ctrl>minus", Box::new(|w| w.zoom(-1.0)));
-        add("zoom-reset", "<Ctrl>0", Box::new(|w| w.zoom(0.0)));
-        app.set_accels_for_action("win.zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"]);
-        app.set_accels_for_action("win.zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"]);
-        add("show-notifications", "<Ctrl><Shift>i", Box::new(|w| w.ui.bell.popup()));
-        add("jump-unread", "<Ctrl><Shift>j", Box::new(Window::jump_unread));
-        add("mark-all-read", "", Box::new(Window::mark_all_read));
-        add("focus-left", "<Ctrl><Shift>Left", Box::new(|w| w.focus_direction(Direction::Left)));
-        add("focus-right", "<Ctrl><Shift>Right", Box::new(|w| w.focus_direction(Direction::Right)));
-        add("focus-up", "<Ctrl><Shift>Up", Box::new(|w| w.focus_direction(Direction::Up)));
-        add("focus-down", "<Ctrl><Shift>Down", Box::new(|w| w.focus_direction(Direction::Down)));
-        add("rename-workspace", "<Ctrl><Shift>r", Box::new(Window::rename_workspace));
-        add("close-workspace", "", Box::new(Window::close_workspace));
-        add("claude-account", "", Box::new(Window::choose_claude_account));
+        add("new-workspace", Box::new(Window::new_workspace));
+        add("split-right", Box::new(|w| w.split(Direction::Right)));
+        add("split-down", Box::new(|w| w.split(Direction::Down)));
+        add("new-tab", Box::new(Window::new_tab));
+        add("close-tab", Box::new(Window::close_tab));
+        add("paste", Box::new(Window::paste));
+        add("copy", Box::new(Window::copy));
+        add("new-browser", Box::new(Window::new_browser));
+        add("command-palette", Box::new(Window::command_palette));
+        add("find", Box::new(Window::find));
+        add("open-folder", Box::new(Window::choose_folder));
+        add("zoom-in", Box::new(|w| w.zoom(1.0)));
+        add("zoom-out", Box::new(|w| w.zoom(-1.0)));
+        add("zoom-reset", Box::new(|w| w.zoom(0.0)));
+        add("show-notifications", Box::new(|w| w.ui.bell.popup()));
+        add("jump-unread", Box::new(Window::jump_unread));
+        add("mark-all-read", Box::new(Window::mark_all_read));
+        add("focus-left", Box::new(|w| w.focus_direction(Direction::Left)));
+        add("focus-right", Box::new(|w| w.focus_direction(Direction::Right)));
+        add("focus-up", Box::new(|w| w.focus_direction(Direction::Up)));
+        add("focus-down", Box::new(|w| w.focus_direction(Direction::Down)));
+        add("rename-workspace", Box::new(Window::rename_workspace));
+        add("close-workspace", Box::new(Window::close_workspace));
+        add("claude-account", Box::new(Window::choose_claude_account));
         for index in 1..=9usize {
-            add(
-                &format!("workspace-{index}"),
-                &format!("<Alt>{index}"),
-                Box::new(move |w| w.select_workspace_at(index - 1)),
-            );
+            let name = format!("workspace-{index}");
+            add(&name, Box::new(move |w| w.select_workspace_at(index - 1)));
+            app.set_accels_for_action(&format!("win.{name}"), &[&format!("<Alt>{index}")]);
         }
         add(
             "toggle-sidebar",
-            "<Ctrl><Shift>b",
             Box::new(|w| w.ui.split.set_show_sidebar(!w.ui.split.shows_sidebar())),
         );
-        add("restart-engine", "", Box::new(Window::restart_engine));
+        add("preferences", Box::new(Window::show_preferences));
+        add("restart-engine", Box::new(Window::restart_engine));
     }
 
     fn connect_sidebar(&self) {
@@ -500,6 +564,13 @@ impl Window {
         } else {
             state.settings.zoom(step);
         }
+        drop(state);
+        self.apply_font();
+    }
+
+    /// Saves the settings and gives every terminal the current font.
+    fn apply_font(&self) {
+        let state = self.state.borrow();
         let font = state.settings.font();
         let saved = state.settings.save();
         let views: Vec<TerminalView> = state.terminals.values().cloned().collect();
@@ -507,6 +578,10 @@ impl Window {
         for view in views {
             view.set_font(&font);
         }
+        self.report_save(saved);
+    }
+
+    fn report_save(&self, saved: std::io::Result<()>) {
         if let Err(error) = saved {
             self.ui.toasts.add_toast(adw::Toast::new(&format!("Kunne ikke gemme indstillinger: {error}")));
         }
@@ -1023,41 +1098,15 @@ impl Window {
     }
 
     fn command_palette(&self) {
-        const COMMANDS: &[(&str, &str, &str)] = &[
-            ("Nyt workspace", "new-workspace", "Ctrl+Shift+N"),
-            ("Åbn mappe som workspace", "open-folder", "Ctrl+Shift+O"),
-            ("Omdøb workspace", "rename-workspace", "Ctrl+Shift+R"),
-            ("Luk workspace", "close-workspace", ""),
-            ("Claude-konto for workspace", "claude-account", ""),
-            ("Split højre", "split-right", "Ctrl+Shift+D"),
-            ("Split ned", "split-down", "Ctrl+Shift+E"),
-            ("Ny fane", "new-tab", "Ctrl+Shift+T"),
-            ("Ny browser-fane", "new-browser", "Ctrl+Shift+L"),
-            ("Luk fane", "close-tab", "Ctrl+Shift+W"),
-            ("Fokus venstre", "focus-left", "Ctrl+Shift+←"),
-            ("Fokus højre", "focus-right", "Ctrl+Shift+→"),
-            ("Fokus op", "focus-up", "Ctrl+Shift+↑"),
-            ("Fokus ned", "focus-down", "Ctrl+Shift+↓"),
-            ("Søg i terminalen", "find", "Ctrl+Shift+F"),
-            ("Kopiér markering", "copy", "Ctrl+Shift+C"),
-            ("Indsæt", "paste", "Ctrl+Shift+V"),
-            ("Vis notifikationer", "show-notifications", "Ctrl+Shift+I"),
-            ("Gå til nyeste ulæste", "jump-unread", "Ctrl+Shift+J"),
-            ("Markér alle notifikationer læst", "mark-all-read", ""),
-            ("Vis eller skjul sidebar", "toggle-sidebar", "Ctrl+Shift+B"),
-            ("Større skrift", "zoom-in", "Ctrl++"),
-            ("Mindre skrift", "zoom-out", "Ctrl+-"),
-            ("Nulstil skriftstørrelse", "zoom-reset", "Ctrl+0"),
-            ("Genstart motoren", "restart-engine", ""),
-        ];
         let mut entries: Vec<crate::palette::Entry> = COMMANDS
             .iter()
-            .map(|(label, action, shortcut)| {
+            .map(|(label, action, _)| {
                 let window = self.ui.window.clone();
+                let shortcut = accel_label(&self.accel_for(action));
                 let action = (*action).to_owned();
                 crate::palette::Entry {
                     label: (*label).to_owned(),
-                    shortcut: (*shortcut).to_owned(),
+                    shortcut,
                     run: Box::new(move || {
                         ActionGroupExt::activate_action(&window, &action, None);
                     }),

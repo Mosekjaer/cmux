@@ -1,5 +1,6 @@
 //! User settings, kept as a small JSON file under the config directory.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -9,15 +10,54 @@ pub const DEFAULT_FONT_SIZE: f64 = 11.0;
 const MIN_FONT_SIZE: f64 = 6.0;
 const MAX_FONT_SIZE: f64 = 40.0;
 
+/// The colours of the window around the terminals. The terminals take their
+/// colours from the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Følg systemet",
+            Self::Light => "Lyst",
+            Self::Dark => "Mørkt",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub font_family: String,
     pub font_size: f64,
+    pub theme: Theme,
+    /// Shortcuts the user changed: action name to accelerator, empty for
+    /// none. Actions that are not listed keep their default.
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_family: DEFAULT_FONT_FAMILY.to_owned(), font_size: DEFAULT_FONT_SIZE }
+        Self {
+            font_family: DEFAULT_FONT_FAMILY.to_owned(),
+            font_size: DEFAULT_FONT_SIZE,
+            theme: Theme::default(),
+            shortcuts: BTreeMap::new(),
+        }
     }
 }
 
@@ -41,6 +81,16 @@ impl Settings {
                 .as_f64()
                 .filter(|size| (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(size))
                 .unwrap_or(defaults.font_size),
+            theme: value["theme"]
+                .as_str()
+                .and_then(|key| Theme::ALL.into_iter().find(|theme| theme.key() == key))
+                .unwrap_or_default(),
+            shortcuts: value["shortcuts"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(action, accel)| Some((action.clone(), accel.as_str()?.to_owned())))
+                .collect(),
         }
     }
 
@@ -49,7 +99,12 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let value = json!({"font_family": self.font_family, "font_size": self.font_size});
+        let value = json!({
+            "font_family": self.font_family,
+            "font_size": self.font_size,
+            "theme": self.theme.key(),
+            "shortcuts": self.shortcuts,
+        });
         std::fs::write(path, format!("{value:#}\n"))
     }
 
@@ -82,6 +137,18 @@ mod tests {
         assert_eq!(Settings::parse("{\"font_size\": 400, \"font_family\": \"  \"}"), Settings::default());
         let custom = Settings::parse("{\"font_size\": 13.5, \"font_family\": \"JetBrains Mono\"}");
         assert_eq!(custom.font(), "JetBrains Mono 13.5");
+    }
+
+    #[test]
+    fn theme_and_shortcuts_are_read() {
+        let settings = Settings::parse(
+            r#"{"theme": "dark", "shortcuts": {"split-right": "<Alt>d", "copy": "", "bad": 3}}"#,
+        );
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.shortcuts.get("split-right").map(String::as_str), Some("<Alt>d"));
+        assert_eq!(settings.shortcuts.get("copy").map(String::as_str), Some(""));
+        assert!(!settings.shortcuts.contains_key("bad"));
+        assert_eq!(Settings::parse(r#"{"theme": "pink"}"#).theme, Theme::System);
     }
 
     #[test]
