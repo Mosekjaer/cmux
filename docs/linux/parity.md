@@ -62,6 +62,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Cloud VMs | n/a | need an account with upstream's hosted service; nothing was built or tested |
 | Plugins and sidebar plugins | done | "Plugins" installed a sidebar plugin from a local git repository, "Brug" selected it, and its output appeared under the workspace list without a restart; keys typed there reached it. Agent plugins use the same dialog and were not installed in a test |
 | Claude account per workspace | done | Linux addition: a new workspace asks for the account when the machine has several profiles (can be turned off); the choice is stored per workspace. A fake `claude` in a workspace set to `~/.claude-5x` saw that `CLAUDE_CONFIG_DIR`, saw none before the choice, and kept its own when the command set one |
+| Start Claude Code automatically | done | Linux addition: a new workspace, tab or split starts `claude` with the workspace's account (two switches in the settings). A third switch, off by default, adds `--dangerously-skip-permissions`: with it on, workspace, tab and split each started `claude --settings … --dangerously-skip-permissions`; with it off, none had the flag |
 | Auto-update, menu bar extra, Finder services, iOS pairing, simulator, tunnel extension, computer use | n/a | |
 
 ## Known defects

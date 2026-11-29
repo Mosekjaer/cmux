@@ -132,6 +132,21 @@ impl Window {
             this.report_save(saved);
         });
         claude_group.add(&tabs_row);
+        let skip_row = adw::SwitchRow::builder()
+            .title("Spring tilladelser over")
+            .subtitle("Starter claude med --dangerously-skip-permissions: den kører kommandoer og retter filer uden at spørge")
+            .active(self.state.borrow().settings.claude_skip_permissions)
+            .build();
+        let this = self.clone();
+        skip_row.connect_active_notify(move |row| {
+            let saved = {
+                let mut state = this.state.borrow_mut();
+                state.settings.claude_skip_permissions = row.is_active();
+                state.settings.save()
+            };
+            this.report_save(saved);
+        });
+        claude_group.add(&skip_row);
         page.add(&claude_group);
         page
     }

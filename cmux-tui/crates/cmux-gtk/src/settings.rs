@@ -55,6 +55,9 @@ pub struct Settings {
     pub auto_claude: bool,
     /// Start `claude` in new tabs and splits as well.
     pub auto_claude_tabs: bool,
+    /// Start `claude` with `--dangerously-skip-permissions`, so it never asks
+    /// before running a tool.
+    pub claude_skip_permissions: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +70,7 @@ impl Default for Settings {
             ask_claude_account: true,
             auto_claude: true,
             auto_claude_tabs: true,
+            claude_skip_permissions: false,
         }
     }
 }
@@ -104,6 +108,16 @@ impl Settings {
             ask_claude_account: value["ask_claude_account"].as_bool().unwrap_or(true),
             auto_claude: value["auto_claude"].as_bool().unwrap_or(true),
             auto_claude_tabs: value["auto_claude_tabs"].as_bool().unwrap_or(true),
+            claude_skip_permissions: value["claude_skip_permissions"].as_bool().unwrap_or(false),
+        }
+    }
+
+    /// The line typed into a terminal to start Claude Code.
+    pub fn claude_command(&self) -> &'static str {
+        if self.claude_skip_permissions {
+            "claude --dangerously-skip-permissions\n"
+        } else {
+            "claude\n"
         }
     }
 
@@ -120,6 +134,7 @@ impl Settings {
             "ask_claude_account": self.ask_claude_account,
             "auto_claude": self.auto_claude,
             "auto_claude_tabs": self.auto_claude_tabs,
+            "claude_skip_permissions": self.claude_skip_permissions,
         });
         std::fs::write(path, format!("{value:#}\n"))
     }

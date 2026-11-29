@@ -837,11 +837,12 @@ impl Window {
             if !state.settings.auto_claude {
                 return;
             }
+            let command = state.settings.claude_command();
             state.backend.run(move |client| {
                 let session = client.current_session();
                 for screen in session.workspace(id).screens()? {
                     if let Some(pane) = screen.panes()?.first() {
-                        return start_claude_in(client, pane);
+                        return start_claude_in(client, pane, command);
                     }
                 }
                 Ok(())
@@ -1019,7 +1020,7 @@ impl Window {
             Direction::Left | Direction::Right => Size { cols: (size.cols / 2).max(2), ..size },
             Direction::Up | Direction::Down => Size { rows: (size.rows / 2).max(1), ..size },
         });
-        let claude = self.state.borrow().settings.auto_claude_tabs;
+        let claude = self.claude_for_tabs();
         self.state.borrow().backend.run(move |client| {
             let pane = path
                 .handle(client)
@@ -1032,7 +1033,10 @@ impl Window {
                     correlation_key: None,
                 })?
                 .resource;
-            if claude { start_claude_in(client, &pane) } else { Ok(()) }
+            match claude {
+                Some(command) => start_claude_in(client, &pane, command),
+                None => Ok(()),
+            }
         });
     }
 
@@ -1277,10 +1281,17 @@ impl Window {
         self.new_tab_in(path);
     }
 
+    /// The command that starts Claude Code in a new tab or split, when the
+    /// settings ask for one.
+    fn claude_for_tabs(&self) -> Option<&'static str> {
+        let state = self.state.borrow();
+        state.settings.auto_claude_tabs.then(|| state.settings.claude_command())
+    }
+
     fn new_tab_in(&self, path: PanePath) {
         let size = self.focused_size();
         let cwd = self.focused_cwd();
-        let claude = self.state.borrow().settings.auto_claude_tabs;
+        let claude = self.claude_for_tabs();
         self.state.borrow().backend.run(move |client| {
             let terminal = path
                 .handle(client)
@@ -1290,7 +1301,10 @@ impl Window {
                     ..TerminalCreateOptions::default()
                 })?
                 .resource;
-            if claude { terminal.write_text("claude\n").map(drop) } else { Ok(()) }
+            match claude {
+                Some(command) => terminal.write_text(command).map(drop),
+                None => Ok(()),
+            }
         });
     }
 
@@ -1368,7 +1382,10 @@ impl Window {
             state.tree.screen_of(id.as_str()).map(|screen| screen.id.clone())
         };
         let size = self.focused_size();
-        let claude = self.state.borrow().settings.auto_claude;
+        let claude = {
+            let state = self.state.borrow();
+            state.settings.auto_claude.then(|| state.settings.claude_command())
+        };
         self.state.borrow().backend.run(move |client| {
             let workspace = client.current_session().workspace(id);
             let screen = match screen {
@@ -1379,8 +1396,8 @@ impl Window {
                 }
                 None => workspace.create_screen(CreateScreenOptions::default())?.resource,
             };
-            match screen.panes()?.first() {
-                Some(pane) if claude => start_claude_in(client, pane),
+            match (screen.panes()?.first(), claude) {
+                (Some(pane), Some(command)) => start_claude_in(client, pane, command),
                 _ => Ok(()),
             }
         });
@@ -2575,13 +2592,14 @@ impl Window {
     }
 }
 
-/// Types `claude` into the first terminal of a pane. The session's `claude`
-/// shim picks the account of the workspace the terminal is in.
-fn start_claude_in(client: &Client, pane: &Pane) -> cmux::Result<()> {
+/// Types the command that starts Claude Code into the first terminal of a
+/// pane. The session's `claude` shim picks the account of the workspace the
+/// terminal is in.
+fn start_claude_in(client: &Client, pane: &Pane, command: &str) -> cmux::Result<()> {
     for tab in pane.tabs()? {
         if let TabContentId::Terminal(terminal) = tab.refresh()?.content_id {
             // The shell reads this once it is up.
-            return client.current_session().terminal(terminal).write_text("claude\n").map(drop);
+            return client.current_session().terminal(terminal).write_text(command).map(drop);
         }
     }
     Ok(())
