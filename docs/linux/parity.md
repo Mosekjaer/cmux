@@ -63,6 +63,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Plugins and sidebar plugins | done | "Plugins" installed a sidebar plugin from a local git repository, "Brug" selected it, and its output appeared under the workspace list without a restart; keys typed there reached it. Agent plugins use the same dialog and were not installed in a test |
 | Claude account per workspace | done | Linux addition: a new workspace asks for the account when the machine has several profiles (can be turned off); the choice is stored per workspace. A fake `claude` in a workspace set to `~/.claude-5x` saw that `CLAUDE_CONFIG_DIR`, saw none before the choice, and kept its own when the command set one |
 | Start Claude Code automatically | done | Linux addition: a new workspace, tab or split starts `claude` with the workspace's account (two switches in the settings). A third switch, off by default, adds `--dangerously-skip-permissions`: with it on, workspace, tab and split each started `claude --settings … --dangerously-skip-permissions`; with it off, none had the flag |
+| Agents started by an agent | done | `cmux agent start` from a Claude in a workspace: seven starts, three of them at the same time, each ran through the `claude` shim with the workspace's `CLAUDE_CONFIG_DIR`. The caller keeps the left half of the screen and the agents fill the right half as two columns of equal rows. Seen in the session's layout tree and process environments, not in the window |
 | Auto-update, menu bar extra, Finder services, iOS pairing, simulator, tunnel extension, computer use | n/a | |
 
 ## Known defects
@@ -103,3 +104,8 @@ Kept small so `git merge upstream/main` stays cheap:
 - `cmux-tui/crates/cmux-tui`: new `claude_account.rs`, called from
   `claude_wrapper.rs`, sets `CLAUDE_CONFIG_DIR` from
   `cmux-tui/claude-accounts.json` for the calling terminal's workspace.
+- `cmux-tui/crates/cmux-tui/src/cli/agent_start`: the launch script puts
+  the shim folder first on `PATH` again (a login shell's startup files
+  moved `~/.local/bin` ahead of it, so `agent start` ran the real `claude`
+  without the workspace's account); new `tiling.rs` places agents in two
+  columns right of the caller; starts take a lock while they place.

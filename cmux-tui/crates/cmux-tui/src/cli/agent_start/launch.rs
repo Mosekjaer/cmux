@@ -2,7 +2,10 @@
 //!
 //! A launcher is a shell command line (`claude`, `sr2 claude`, `codex
 //! --model o3`). The tab runs `SHELL -lc 'LAUNCHER "$@"' cmux-agent ARGS…`:
-//! the login shell finds the launcher on the person's `PATH`, and every
+//! the login shell finds the launcher on the person's `PATH`, with the
+//! session's shim folder put first again (a login shell's startup files
+//! reorder `PATH`, and a launch past the `claude` shim gets neither the
+//! session's hooks nor the workspace's account), and every
 //! extra argument (`--resume <id>`, a session id) stays its own argv word
 //! that no shell parses again. `terminal <t> process show` keeps that argv
 //! after the agent exits (the tab runs with `--on-exit keep`), so `resume`
@@ -12,6 +15,10 @@ use super::super::agent_vocabulary::harness_name;
 
 /// `$0` of the launcher script; marks an argv this module built.
 pub(super) const ARG0: &str = "cmux-agent";
+/// What precedes the launcher in the script: the session's shim folder
+/// goes first on `PATH` again.
+pub(super) const SCRIPT_HEAD: &str =
+    "[ -n \"$CMUX_TUI_AGENT_SHIMS\" ] && PATH=\"$CMUX_TUI_AGENT_SHIMS:$PATH\"; ";
 /// What follows the launcher in the script.
 const SCRIPT_TAIL: &str = " \"$@\"";
 /// The environment variable that names the default launcher.
@@ -37,7 +44,7 @@ impl Launch {
         let mut argv = vec![
             self.shell.clone(),
             "-lc".to_owned(),
-            format!("{}{SCRIPT_TAIL}", self.launcher),
+            format!("{SCRIPT_HEAD}{}{SCRIPT_TAIL}", self.launcher),
             ARG0.to_owned(),
         ];
         argv.extend(self.args.iter().cloned());
@@ -51,6 +58,8 @@ impl Launch {
         if flag != "-lc" || arg0 != ARG0 {
             return None;
         }
+        // A tab started by an older build has no head.
+        let script = script.strip_prefix(SCRIPT_HEAD).unwrap_or(script);
         let launcher = script.strip_suffix(SCRIPT_TAIL)?.trim();
         (!launcher.is_empty()).then(|| Self {
             shell: shell.clone(),

@@ -42,6 +42,7 @@ pub(in crate::cli) mod daemon;
 pub(in crate::cli) mod launch;
 pub(in crate::cli) mod placement;
 pub(in crate::cli) mod readiness;
+pub(in crate::cli) mod tiling;
 #[cfg(test)]
 mod tests;
 
@@ -539,6 +540,17 @@ fn report(
     })
 }
 
+/// An exclusive lock held while a start reads the layout and opens its
+/// pane. Without a runtime folder, or when the lock cannot be taken, the
+/// start goes on without one.
+fn placement_turn() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+    let path = std::path::Path::new(&dir).join("cmux-tui-agent-start.lock");
+    let file = std::fs::File::create(path).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 /// `agent start NAME`: the report and the exit code.
 pub(in crate::cli) fn start<D: Daemon + ?Sized>(
     daemon: &D,
@@ -548,6 +560,9 @@ pub(in crate::cli) fn start<D: Daemon + ?Sized>(
     options: &Options,
 ) -> Result<(Value, i32), Failure> {
     valid_agent_name(name).map_err(Failure::usage)?;
+    // Starts that run at the same time read the layout one after another,
+    // so each sees the panes the one before it made.
+    let turn = placement_turn();
     let snapshot = daemon::snapshot(daemon)?;
     if let Some(taken) = agent_names::places_named(&snapshot, name).into_iter().find(|p| p.live) {
         return Err(Failure::local(
@@ -580,8 +595,21 @@ pub(in crate::cli) fn start<D: Daemon + ?Sized>(
             options.placement(),
         ),
     };
+    // No place named: the caller keeps the left half, agents tile the right.
+    let tile = match (&fresh, &options.pane, &options.split) {
+        (None, None, None) => tiling::plan(&snapshot, &pane),
+        _ => None,
+    };
+    let (pane, placement) = match &tile {
+        Some(tile) => (tile.pane.clone(), Placement::Split(tile.direction.into())),
+        None => (pane, placement),
+    };
     let created =
         placement::open(daemon, &pane, &placement, Some(name), cwd.as_deref(), &launch.argv())?;
+    if let Some(tile) = &tile {
+        tiling::settle(daemon, &created.pane, tile);
+    }
+    drop(turn);
     if let Some((_, Some(shell))) = &fresh {
         placement::end_placeholder(daemon, shell);
     }

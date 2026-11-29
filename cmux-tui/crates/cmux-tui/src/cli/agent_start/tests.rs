@@ -147,7 +147,7 @@ fn w3h_launch_argv_keeps_each_argument_out_of_the_shell_and_resumes_per_harness(
     let argv = launch.argv();
     assert_eq!(
         argv,
-        strings(&["/bin/zsh", "-lc", "sr2 claude \"$@\"", "cmux-agent", "--model", "opus"])
+        strings(&["/bin/zsh", "-lc", "[ -n \"$CMUX_TUI_AGENT_SHIMS\" ] && PATH=\"$CMUX_TUI_AGENT_SHIMS:$PATH\"; sr2 claude \"$@\"", "cmux-agent", "--model", "opus"])
     );
     assert_eq!(Launch::from_argv(&argv), Some(launch));
     assert_eq!(Launch::from_argv(&strings(&["/bin/zsh"])), None);
@@ -378,7 +378,7 @@ fn w3h_resume_reruns_the_recorded_launcher_with_the_harness_session_and_takes_th
     assert_eq!(run["cwd"], "/w/proj");
     assert_eq!(
         run["argv"],
-        json!(["/bin/zsh", "-lc", "sr2 claude \"$@\"", "cmux-agent", "--resume", SESSION]),
+        json!(["/bin/zsh", "-lc", "[ -n \"$CMUX_TUI_AGENT_SHIMS\" ] && PATH=\"$CMUX_TUI_AGENT_SHIMS:$PATH\"; sr2 claude \"$@\"", "cmux-agent", "--resume", SESSION]),
         "the old --resume is replaced, the id is its own argv word"
     );
     assert!(daemon.sent("pane.split").is_empty());
@@ -419,7 +419,7 @@ fn w3h_resume_reads_the_session_id_kept_on_the_terminal_after_the_session_ended(
     assert_eq!(runs.len(), 1);
     assert_eq!(
         runs[0]["argv"],
-        json!(["/bin/zsh", "-lc", "sr2 claude \"$@\"", "cmux-agent", "--resume", SESSION])
+        json!(["/bin/zsh", "-lc", "[ -n \"$CMUX_TUI_AGENT_SHIMS\" ] && PATH=\"$CMUX_TUI_AGENT_SHIMS:$PATH\"; sr2 claude \"$@\"", "cmux-agent", "--resume", SESSION])
     );
 }
 
@@ -463,7 +463,7 @@ fn w3h_start_splits_the_callers_pane_runs_a_named_tab_and_reports_the_trust_dial
     let run = &daemon.sent("pane.run")[0];
     assert_eq!(run["pane"], "pane_33333333333333333333333333333333");
     assert_eq!(run["name"], "beta");
-    assert_eq!(run["argv"], json!(["/bin/zsh", "-lc", "sr2 claude \"$@\"", "cmux-agent"]));
+    assert_eq!(run["argv"], json!(["/bin/zsh", "-lc", "[ -n \"$CMUX_TUI_AGENT_SHIMS\" ] && PATH=\"$CMUX_TUI_AGENT_SHIMS:$PATH\"; sr2 claude \"$@\"", "cmux-agent"]));
     // The split's placeholder shell ends with its terminal (no tabless
     // shell stays); the agent's tab is focused.
     assert_eq!(
