@@ -32,6 +32,8 @@ export CMUX="$engine --session $session"
 # A private data dir keeps the test's Chrome profile apart from the user's.
 data="$(mktemp -d)"
 export XDG_DATA_HOME="$data"
+export TALLYMUX_APP_ID="com.mosekjaer.Tallymux.Test$$"
+export TALLYMUX_BIN="$root/target/debug/tallymux"
 xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
   GDK_BACKEND=x11 GSK_RENDERER=cairo TALLYMUX_SESSION="$1" TALLYMUX_SNAPSHOT="$2,$3" \
     "$4/target/debug/tallymux" &

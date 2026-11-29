@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    AgentState, BrowserCreateOptions, Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
+    AgentState, BrowserCreateOptions, Client, CreatePaneOptions, CreateScreenOptions, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
     SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
@@ -151,6 +151,7 @@ impl Window {
         let menu = gio::Menu::new();
         let workspace_menu = gio::Menu::new();
         workspace_menu.append(Some("Nyt workspace"), Some("win.new-workspace"));
+        workspace_menu.append(Some("Åbn mappe som workspace…"), Some("win.open-folder"));
         workspace_menu.append(Some("Omdøb workspace…"), Some("win.rename-workspace"));
         workspace_menu.append(Some("Luk workspace…"), Some("win.close-workspace"));
         menu.append_section(None, &workspace_menu);
@@ -379,6 +380,8 @@ impl Window {
         add("paste", "<Ctrl><Shift>v", Box::new(Window::paste));
         add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
         add("new-browser", "<Ctrl><Shift>l", Box::new(Window::new_browser));
+        add("command-palette", "<Ctrl><Shift>p", Box::new(Window::command_palette));
+        add("open-folder", "<Ctrl><Shift>o", Box::new(Window::choose_folder));
         add("show-notifications", "<Ctrl><Shift>i", Box::new(|w| w.ui.bell.popup()));
         add("jump-unread", "<Ctrl><Shift>j", Box::new(Window::jump_unread));
         add("mark-all-read", "", Box::new(Window::mark_all_read));
@@ -430,6 +433,58 @@ impl Window {
         state.backend.run(|client| client.current_session().create_workspace(None).map(drop));
     }
 
+    fn choose_folder(&self) {
+        let dialog = gtk::FileDialog::builder().title("Åbn mappe som workspace").modal(true).build();
+        let this = self.clone();
+        dialog.select_folder(Some(&self.ui.window), gio::Cancellable::NONE, move |result| {
+            if let Some(path) = result.ok().and_then(|folder| folder.path()) {
+                this.open_folder(&path);
+            }
+        });
+    }
+
+    /// Creates a workspace named after the folder with one terminal in it.
+    pub fn open_folder(&self, path: &std::path::Path) {
+        let Some(cwd) = path.to_str().map(str::to_owned) else {
+            self.ui.toasts.add_toast(adw::Toast::new("Mappens sti er ikke gyldig tekst"));
+            return;
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(|| cwd.clone(), str::to_owned);
+        let size = self.focused_size();
+        let mut state = self.state.borrow_mut();
+        state.follow_focus = true;
+        state.backend.run(move |client| {
+            let workspace = client.current_session().create_empty_workspace(Some(name))?.resource;
+            let screen = workspace.create_screen(CreateScreenOptions::default())?.resource;
+            // A new screen comes with a pane and a shell in the engine's own
+            // directory. The folder's shell replaces that one.
+            match screen.panes()?.into_iter().next() {
+                Some(pane) => {
+                    let initial = pane.tabs()?;
+                    pane.create_terminal(TerminalCreateOptions {
+                        cwd: Some(cwd),
+                        size,
+                        ..TerminalCreateOptions::default()
+                    })?;
+                    for tab in initial {
+                        tab.close()?;
+                    }
+                }
+                None => {
+                    screen.create_pane(CreatePaneOptions {
+                        cwd: Some(cwd),
+                        size,
+                        correlation_key: None,
+                    })?;
+                }
+            }
+            workspace.focus().map(drop)
+        });
+    }
+
     /// The pane holding the focused terminal, else the shown screen's active pane.
     fn current_pane(&self) -> Option<PanePath> {
         let state = self.state.borrow();
@@ -460,8 +515,15 @@ impl Window {
         Some(view.size()).filter(|size| size.cols >= 2 && size.rows >= 1)
     }
 
+    /// The working directory of the focused terminal; new shells start there.
+    fn focused_cwd(&self) -> Option<String> {
+        let state = self.state.borrow();
+        state.tree.terminals.get(state.focused_terminal.as_deref()?)?.cwd.clone()
+    }
+
     fn split(&self, direction: Direction) {
         let Some(path) = self.current_pane() else { return };
+        let cwd = self.focused_cwd();
         let size = self.focused_size().map(|size| match direction {
             Direction::Left | Direction::Right => Size { cols: (size.cols / 2).max(2), ..size },
             Direction::Up | Direction::Down => Size { rows: (size.rows / 2).max(1), ..size },
@@ -472,7 +534,7 @@ impl Window {
                     direction,
                     ratio: None,
                     viewport_width: None,
-                    cwd: None,
+                    cwd,
                     size,
                     correlation_key: None,
                 })
@@ -572,9 +634,14 @@ impl Window {
 
     fn new_tab_in(&self, path: PanePath) {
         let size = self.focused_size();
+        let cwd = self.focused_cwd();
         self.state.borrow().backend.run(move |client| {
             path.handle(client)
-                .create_terminal(TerminalCreateOptions { size, ..TerminalCreateOptions::default() })
+                .create_terminal(TerminalCreateOptions {
+                    cwd,
+                    size,
+                    ..TerminalCreateOptions::default()
+                })
                 .map(drop)
         });
     }
@@ -635,6 +702,62 @@ impl Window {
             Err(error) => format!("Kunne ikke køre systemctl: {error}"),
         };
         self.ui.toasts.add_toast(adw::Toast::new(&message));
+    }
+
+    fn command_palette(&self) {
+        const COMMANDS: &[(&str, &str, &str)] = &[
+            ("Nyt workspace", "new-workspace", "Ctrl+Shift+N"),
+            ("Åbn mappe som workspace", "open-folder", "Ctrl+Shift+O"),
+            ("Omdøb workspace", "rename-workspace", "Ctrl+Shift+R"),
+            ("Luk workspace", "close-workspace", ""),
+            ("Split højre", "split-right", "Ctrl+Shift+D"),
+            ("Split ned", "split-down", "Ctrl+Shift+E"),
+            ("Ny fane", "new-tab", "Ctrl+Shift+T"),
+            ("Ny browser-fane", "new-browser", "Ctrl+Shift+L"),
+            ("Luk fane", "close-tab", "Ctrl+Shift+W"),
+            ("Fokus venstre", "focus-left", "Ctrl+Shift+←"),
+            ("Fokus højre", "focus-right", "Ctrl+Shift+→"),
+            ("Fokus op", "focus-up", "Ctrl+Shift+↑"),
+            ("Fokus ned", "focus-down", "Ctrl+Shift+↓"),
+            ("Kopiér markering", "copy", "Ctrl+Shift+C"),
+            ("Indsæt", "paste", "Ctrl+Shift+V"),
+            ("Vis notifikationer", "show-notifications", "Ctrl+Shift+I"),
+            ("Gå til nyeste ulæste", "jump-unread", "Ctrl+Shift+J"),
+            ("Markér alle notifikationer læst", "mark-all-read", ""),
+            ("Vis eller skjul sidebar", "toggle-sidebar", "Ctrl+Shift+B"),
+            ("Genstart motoren", "restart-engine", ""),
+        ];
+        let mut entries: Vec<crate::palette::Entry> = COMMANDS
+            .iter()
+            .map(|(label, action, shortcut)| {
+                let window = self.ui.window.clone();
+                let action = (*action).to_owned();
+                crate::palette::Entry {
+                    label: (*label).to_owned(),
+                    shortcut: (*shortcut).to_owned(),
+                    run: Box::new(move || {
+                        ActionGroupExt::activate_action(&window, &action, None);
+                    }),
+                }
+            })
+            .collect();
+        let workspaces: Vec<String> = self
+            .state
+            .borrow()
+            .tree
+            .workspaces_sorted()
+            .iter()
+            .map(|workspace| workspace.name.clone())
+            .collect();
+        for (index, name) in workspaces.into_iter().enumerate() {
+            let this = self.clone();
+            entries.push(crate::palette::Entry {
+                label: format!("Gå til workspace: {name}"),
+                shortcut: if index < 9 { format!("Alt+{}", index + 1) } else { String::new() },
+                run: Box::new(move || this.select_workspace_at(index)),
+            });
+        }
+        crate::palette::present(&self.ui.window, entries);
     }
 
     // ---- notifications -------------------------------------------------
@@ -1390,21 +1513,29 @@ impl Window {
     }
 
     fn empty_page(&self) -> gtk::Widget {
-        let button = gtk::Button::builder()
-            .label("Nyt workspace")
-            .halign(gtk::Align::Center)
+        let open = gtk::Button::builder()
+            .label("Åbn mappe som workspace")
             .css_classes(["suggested-action", "pill"])
+            .action_name("win.open-folder")
+            .build();
+        let blank = gtk::Button::builder()
+            .label("Tomt workspace")
+            .css_classes(["pill"])
             .action_name("win.new-workspace")
             .build();
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        buttons.set_halign(gtk::Align::Center);
+        buttons.append(&open);
+        buttons.append(&blank);
         adw::StatusPage::builder()
             .icon_name("utilities-terminal-symbolic")
             .title("Ingen workspaces endnu")
             .description(
-                "Et workspace samler terminaler, browser-faner og agenter. \
+                "Et workspace er en mappe med sine terminaler, browser-faner og agenter. \
                  Sessionen gemmes i motoren og er der igen efter genstart.\n\
-                 Ctrl+Shift+N: nyt workspace",
+                 Ctrl+Shift+O: åbn mappe · Ctrl+Shift+N: tomt workspace · Ctrl+Shift+P: kommandopalet",
             )
-            .child(&button)
+            .child(&buttons)
             .build()
             .upcast()
     }

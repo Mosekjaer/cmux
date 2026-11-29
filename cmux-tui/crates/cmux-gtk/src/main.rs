@@ -8,29 +8,49 @@ mod browser;
 mod browser_provider;
 mod keys;
 mod model;
+mod palette;
 mod terminal;
 mod window;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
-use gtk::{glib, gsk};
+use gtk::{gio, glib, gsk};
 
 const APP_ID: &str = "com.mosekjaer.Tallymux";
 
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(activate);
+    // Tests run under their own id so they never talk to the user's window.
+    let app_id = std::env::var("TALLYMUX_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
+    let app = adw::Application::builder()
+        .application_id(app_id)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
+    // One process owns the window; a second `tallymux [DIR]` hands its
+    // folders to it and exits.
+    let window: Rc<RefCell<Option<window::Window>>> = Rc::new(RefCell::new(None));
+    let on_activate = window.clone();
+    app.connect_activate(move |app| {
+        ensure_window(app, &on_activate).present();
+    });
+    app.connect_open(move |app, files, _| {
+        let window = ensure_window(app, &window);
+        window.present();
+        for folder in files.iter().filter_map(gio::File::path).filter(|path| path.is_dir()) {
+            window.open_folder(&folder);
+        }
+    });
     app.run()
 }
 
-fn activate(app: &adw::Application) {
-    if let Some(window) = app.active_window() {
-        window.present();
-        return;
+fn ensure_window(app: &adw::Application, slot: &Rc<RefCell<Option<window::Window>>>) -> window::Window {
+    if let Some(window) = slot.borrow().as_ref() {
+        return window.clone();
     }
     let session = std::env::var("TALLYMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
     let (backend, events) = backend::Backend::start(&session);
     let window = window::Window::new(app, backend);
-    window.present();
 
     let pump = window.clone();
     glib::spawn_future_local(async move {
@@ -42,6 +62,8 @@ fn activate(app: &adw::Application) {
     if let Ok(spec) = std::env::var("TALLYMUX_SNAPSHOT") {
         schedule_snapshot(app, window.widget(), &spec);
     }
+    *slot.borrow_mut() = Some(window.clone());
+    window
 }
 
 /// Development aid: `TALLYMUX_SNAPSHOT=<path>[,<ms>]` renders the window to a
