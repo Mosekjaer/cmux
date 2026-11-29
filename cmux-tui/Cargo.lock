@@ -712,6 +712,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "pangocairo",
+ "serde_json",
  "unicode-segmentation",
  "unicode-width",
 ]

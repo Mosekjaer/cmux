@@ -22,12 +22,16 @@ if ! "$engine" --session "$session" server status >/dev/null 2>&1; then
   done
 fi
 cleanup() {
+  rm -rf "${data:-}"
   [ -n "${TALLYMUX_TEST_KEEP:-}" ] && return
   [ "$owned" = 1 ] && "$engine" server stop --session "$session" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 export CMUX="$engine --session $session"
+# A private data dir keeps the test's Chrome profile apart from the user's.
+data="$(mktemp -d)"
+export XDG_DATA_HOME="$data"
 xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
   GDK_BACKEND=x11 GSK_RENDERER=cairo TALLYMUX_SESSION="$1" TALLYMUX_SNAPSHOT="$2,$3" \
     "$4/target/debug/tallymux" &

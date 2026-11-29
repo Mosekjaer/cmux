@@ -4,6 +4,8 @@
 //! process only presents them, so closing the window never ends a terminal.
 
 mod backend;
+mod browser;
+mod browser_provider;
 mod keys;
 mod model;
 mod terminal;

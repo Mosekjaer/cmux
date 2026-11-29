@@ -15,8 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 use cmux::{
-    Client, Config, EventStreamOptions, ResourceChange, ResourceSnapshot, SessionEvent, Size,
-    StreamPoll, TerminalAttachOptions, TerminalAttachmentItem, TerminalId,
+    BrowserAttachOptions, BrowserAttachmentItem, BrowserId, Client, Config, EventStreamOptions,
+    PixelSize, ResourceChange, ResourceSnapshot, SessionEvent, Size, StreamPoll,
+    TerminalAttachOptions, TerminalAttachmentItem, TerminalId,
 };
 
 pub enum UiEvent {
@@ -25,6 +26,8 @@ pub enum UiEvent {
     Disconnected(String),
     Terminal { id: String, item: TerminalAttachmentItem },
     TerminalEnded { id: String, error: Option<String> },
+    Browser { id: String, item: BrowserAttachmentItem },
+    BrowserEnded { id: String, error: Option<String> },
     /// A mutation the user asked for failed; shown as a toast.
     Failed(String),
 }
@@ -47,6 +50,17 @@ pub struct TerminalLink {
 impl TerminalLink {
     pub fn resize(&self, size: Size) {
         // The reader may already have ended; a dropped size is then moot.
+        let _ = self.sizes.send(size);
+    }
+}
+
+/// Sends viewer sizes to the thread that owns a browser's frame stream.
+pub struct BrowserLink {
+    sizes: mpsc::Sender<PixelSize>,
+}
+
+impl BrowserLink {
+    pub fn resize(&self, size: PixelSize) {
         let _ = self.sizes.send(size);
     }
 }
@@ -76,6 +90,16 @@ impl Backend {
 
     pub fn socket_path(&self) -> String {
         self.config.socket_path.display().to_string()
+    }
+
+    pub fn socket(&self) -> std::path::PathBuf {
+        self.config.socket_path.clone()
+    }
+
+    /// Reports a failure from a helper thread as a toast.
+    pub fn report(&self, message: String) {
+        eprintln!("tallymux: {message}");
+        self.emit(UiEvent::Failed(message));
     }
 
     fn client(&self) -> Option<Client> {
@@ -189,6 +213,63 @@ impl Backend {
             match attachment.next_timeout(Duration::from_millis(16))? {
                 StreamPoll::Item(item) => {
                     self.emit(UiEvent::Terminal { id: key.clone(), item: item.value });
+                }
+                StreamPoll::TimedOut => {}
+                StreamPoll::End => return Ok(()),
+            }
+        }
+    }
+
+    /// Attaches the frame stream of one browser tab.
+    pub fn attach_browser(&self, id: BrowserId, size: PixelSize) -> BrowserLink {
+        let (sizes, sizes_rx) = mpsc::channel::<PixelSize>();
+        let backend = self.clone();
+        let key = id.as_str().to_owned();
+        thread::Builder::new()
+            .name("tallymux-browser-view".into())
+            .spawn(move || {
+                let error = backend.stream_browser(id, size, &sizes_rx).err();
+                backend.emit(UiEvent::BrowserEnded {
+                    id: key,
+                    error: error.map(|error| error.to_string()),
+                });
+            })
+            .expect("spawn browser view thread");
+        BrowserLink { sizes }
+    }
+
+    fn stream_browser(
+        &self,
+        id: BrowserId,
+        size: PixelSize,
+        sizes: &mpsc::Receiver<PixelSize>,
+    ) -> cmux::Result<()> {
+        let Some(client) = self.client() else {
+            return Ok(());
+        };
+        let key = id.as_str().to_owned();
+        let browser = client.current_session().browser(id);
+        let mut attachment = browser.attach(BrowserAttachOptions { size: Some(size) })?;
+        attachment.resize(size)?;
+        loop {
+            let mut latest = None;
+            loop {
+                match sizes.try_recv() {
+                    Ok(size) => latest = Some(size),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = attachment.release();
+                        let _ = attachment.cancel();
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some(size) = latest {
+                attachment.resize(size)?;
+            }
+            match attachment.next_timeout(Duration::from_millis(16))? {
+                StreamPoll::Item(item) => {
+                    self.emit(UiEvent::Browser { id: key.clone(), item: item.value });
                 }
                 StreamPoll::TimedOut => {}
                 StreamPoll::End => return Ok(()),

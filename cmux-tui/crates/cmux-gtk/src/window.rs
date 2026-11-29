@@ -10,12 +10,14 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    AgentState, Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
+    AgentState, BrowserCreateOptions, Client, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
     SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
 
 use crate::backend::{Backend, UiEvent};
+use crate::browser::BrowserView;
+use crate::browser_provider::{BrowserProvider, BrowserTabs};
 use crate::model::{CLIENT_ID, Tree, is_unread};
 use crate::terminal::TerminalView;
 
@@ -29,6 +31,7 @@ const CSS: &str = "
 .tm-pane-unread { border: 2px solid @accent_color; }
 .tm-agent-blocked { color: @warning_color; font-size: 0.85em; font-weight: 600; }
 .tm-agent-working { font-size: 0.85em; opacity: 0.75; }
+.tm-browser-bar { padding: 4px; }
 .tm-note-title { font-weight: 600; }
 .tm-note-meta { font-size: 0.85em; opacity: 0.65; }
 ";
@@ -55,7 +58,12 @@ struct State {
     /// session reports becomes the selection.
     follow_focus: bool,
     terminals: HashMap<String, TerminalView>,
+    browsers: HashMap<String, BrowserView>,
+    provider: BrowserProvider,
+    browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    /// The pane that last had the keyboard, terminal or browser.
+    focused_pane: Option<String>,
     sidebar_signature: String,
     content_signature: String,
     /// The active pane the session last reported for the shown screen. A
@@ -150,6 +158,7 @@ impl Window {
         pane_menu.append(Some("Split højre"), Some("win.split-right"));
         pane_menu.append(Some("Split ned"), Some("win.split-down"));
         pane_menu.append(Some("Ny fane"), Some("win.new-tab"));
+        pane_menu.append(Some("Ny browser-fane"), Some("win.new-browser"));
         pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
@@ -233,6 +242,9 @@ impl Window {
             .content(&toasts)
             .build();
 
+        let reporter = backend.clone();
+        let provider =
+            BrowserProvider::start(backend.socket(), move |message| reporter.report(message));
         let this = Self {
             ui: Rc::new(Ui { window, toasts, split, sidebar, content, title, unread, bell, notes }),
             state: Rc::new(RefCell::new(State {
@@ -243,7 +255,11 @@ impl Window {
                 selected: None,
                 follow_focus: false,
                 terminals: HashMap::new(),
+                browsers: HashMap::new(),
+                provider,
+                browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                focused_pane: None,
                 sidebar_signature: String::new(),
                 content_signature: String::from("\u{0}"),
                 active_pane: None,
@@ -276,10 +292,18 @@ impl Window {
                 state.connected = true;
                 state.error = None;
                 let terminals: Vec<TerminalView> = state.terminals.values().cloned().collect();
+                let browsers: Vec<BrowserView> = state.browsers.values().cloned().collect();
+                if reconnected {
+                    state.provider.session_restarted();
+                    state.browser_tabs.clear();
+                }
                 drop(state);
                 if reconnected {
                     for terminal in terminals {
                         terminal.detach();
+                    }
+                    for browser in browsers {
+                        browser.detach();
                     }
                 }
                 self.announce_notifications();
@@ -318,6 +342,21 @@ impl Window {
                     view.ended(error);
                 }
             }
+            UiEvent::Browser { id, item } => {
+                let view = self.state.borrow().browsers.get(&id).cloned();
+                if let Some(view) = view {
+                    view.apply(item);
+                }
+            }
+            UiEvent::BrowserEnded { id, error } => {
+                let state = self.state.borrow();
+                let connected = state.connected;
+                let view = state.browsers.get(&id).cloned();
+                drop(state);
+                if let (Some(view), true) = (view, connected) {
+                    view.ended(error);
+                }
+            }
             UiEvent::Failed(message) => {
                 self.ui.toasts.add_toast(adw::Toast::new(&message));
             }
@@ -339,6 +378,7 @@ impl Window {
         add("close-tab", "<Ctrl><Shift>w", Box::new(Window::close_tab));
         add("paste", "<Ctrl><Shift>v", Box::new(Window::paste));
         add("copy", "<Ctrl><Shift>c", Box::new(Window::copy));
+        add("new-browser", "<Ctrl><Shift>l", Box::new(Window::new_browser));
         add("show-notifications", "<Ctrl><Shift>i", Box::new(|w| w.ui.bell.popup()));
         add("jump-unread", "<Ctrl><Shift>j", Box::new(Window::jump_unread));
         add("mark-all-read", "", Box::new(Window::mark_all_read));
@@ -395,10 +435,10 @@ impl Window {
         let state = self.state.borrow();
         let tree = &state.tree;
         let from_focus = state
-            .focused_terminal
+            .focused_pane
             .as_deref()
-            .and_then(|terminal| tree.tab_of_terminal(terminal))
-            .map(|tab| tab.pane_id.clone());
+            .and_then(|pane| tree.panes.get(pane))
+            .map(|pane| pane.id.clone());
         let pane_id = from_focus.or_else(|| {
             let screen = tree.screen_of(state.selected.as_deref()?)?;
             Some(screen.layout.active_pane_id.clone())
@@ -542,13 +582,26 @@ impl Window {
     fn close_tab(&self) {
         let Some(path) = self.current_pane() else { return };
         let state = self.state.borrow();
-        let tab = state
-            .focused_terminal
-            .as_deref()
-            .and_then(|terminal| state.tree.tab_of_terminal(terminal))
-            .map(|tab| tab.id.clone());
-        let Some(tab) = tab else { return };
+        let tabs = state.tree.tabs_of_pane(path.pane.as_str());
+        let Some(tab) = tabs.iter().find(|tab| tab.focused).or(tabs.first()).map(|tab| tab.id.clone())
+        else {
+            return;
+        };
         state.backend.run(move |client| path.handle(client).tab(tab).close().map(drop));
+    }
+
+    fn new_browser(&self) {
+        let Some(path) = self.current_pane() else { return };
+        self.state.borrow().backend.run(move |client| {
+            path.handle(client)
+                .create_browser(BrowserCreateOptions {
+                    url: "about:blank".to_owned(),
+                    name: None,
+                    size: None,
+                    correlation_key: None,
+                })
+                .map(drop)
+        });
     }
 
     fn focus_tab(&self, path: PanePath, tab: TabId) {
@@ -834,10 +887,33 @@ impl Window {
 
     fn refresh(&self) {
         self.building.set(true);
+        self.sync_browser_provider();
         self.reconcile_selection();
         self.refresh_sidebar();
         self.refresh_content();
         self.building.set(false);
+    }
+
+    /// Tells the provider which browser tabs the session has, so each gets a
+    /// page in Chrome.
+    fn sync_browser_provider(&self) {
+        let mut state = self.state.borrow_mut();
+        if !state.connected {
+            return;
+        }
+        let tabs: BrowserTabs = state
+            .tree
+            .browsers
+            .values()
+            .map(|browser| (browser.tab_id.as_str().to_owned(), browser.url.clone()))
+            .collect();
+        // Only the set of tabs matters: a URL changes on every navigation,
+        // and the page is already showing it.
+        if tabs.keys().eq(state.browser_tabs.keys()) {
+            return;
+        }
+        state.browser_tabs.clone_from(&tabs);
+        state.provider.set_tabs(tabs);
     }
 
     fn reconcile_selection(&self) {
@@ -1015,15 +1091,19 @@ impl Window {
             }
             return;
         }
-        let focus_active = active_changed
-            .then(|| state.tree.tabs_of_pane(&active_pane))
-            .and_then(|tabs| {
-                let tab = tabs.iter().find(|tab| tab.focused).or(tabs.first())?;
-                match &tab.content_id {
-                    TabContentId::Terminal(id) => Some(id.as_str().to_owned()),
-                    TabContentId::Browser(_) => None,
-                }
-            });
+        // What the session's active pane shows decides who gets the keyboard
+        // after a rebuild: its terminal, or its browser.
+        let active_tabs = state.tree.tabs_of_pane(&active_pane);
+        let active_content =
+            active_tabs.iter().find(|tab| tab.focused).or(active_tabs.first()).map(|tab| tab.content_id.clone());
+        let focus_browser = match &active_content {
+            Some(TabContentId::Browser(id)) => Some(id.as_str().to_owned()),
+            _ => None,
+        };
+        let focus_active = match &active_content {
+            Some(TabContentId::Terminal(id)) if active_changed => Some(id.as_str().to_owned()),
+            _ => None,
+        };
         let layout = screen.layout.clone();
         let workspace = screen.workspace_id.clone();
         let screen_id = screen.id.clone();
@@ -1045,13 +1125,18 @@ impl Window {
         let mut state = self.state.borrow_mut();
         let live: Vec<String> = state.tree.terminals.keys().cloned().collect();
         state.terminals.retain(|id, _| live.contains(id));
+        let live_browsers: Vec<String> = state.tree.browsers.keys().cloned().collect();
+        state.browsers.retain(|id, _| live_browsers.contains(id));
         state.visible_terminals.clone_from(&used);
+        let browser = focus_browser.and_then(|id| state.browsers.get(&id).cloned());
         let target = focus_target
             .filter(|id| used.contains(id))
             .or_else(|| used.first().cloned())
             .and_then(|id| state.terminals.get(&id).cloned());
         drop(state);
-        if let Some(view) = target {
+        if let Some(browser) = browser {
+            glib::idle_add_local_once(move || browser.focus());
+        } else if let Some(view) = target {
             glib::idle_add_local_once(move || {
                 view.area.grab_focus();
             });
@@ -1162,6 +1247,7 @@ impl Window {
         strip.add_css_class("tm-tabs");
         let mut body: Option<gtk::Widget> = None;
         let mut pending_terminal = None;
+        let mut pending_browser = None;
         let pane_unread = tabs.iter().any(|tab| match &tab.content_id {
             TabContentId::Terminal(id) => tree.unread_for_terminal(id.as_str()) > 0,
             TabContentId::Browser(_) => false,
@@ -1182,16 +1268,7 @@ impl Window {
             if is_active {
                 match &tab.content_id {
                     TabContentId::Terminal(id) => pending_terminal = Some(id.clone()),
-                    TabContentId::Browser(_) => {
-                        body = Some(
-                            adw::StatusPage::builder()
-                                .icon_name("web-browser-symbolic")
-                                .title("Browser-rude")
-                                .description("Browser-ruder vises her, når browser-visningen er bygget.")
-                                .build()
-                                .upcast(),
-                        );
-                    }
+                    TabContentId::Browser(id) => pending_browser = Some(id.clone()),
                 }
             }
         }
@@ -1213,6 +1290,13 @@ impl Window {
             }
             used.push(id.as_str().to_owned());
             body = Some(view.area.clone().upcast());
+        }
+        if let Some(id) = pending_browser {
+            let view = self.browser_view(&id, path.pane.as_str());
+            if let Some(parent) = view.root.parent().and_downcast::<adw::Bin>() {
+                parent.set_child(gtk::Widget::NONE);
+            }
+            body = Some(view.root.clone().upcast());
         }
 
         let holder = adw::Bin::builder().hexpand(true).vexpand(true).build();
@@ -1238,6 +1322,9 @@ impl Window {
     fn report_focus(&self, terminal: &str) {
         let Ok(mut state) = self.state.try_borrow_mut() else { return };
         state.focused_terminal = Some(terminal.to_owned());
+        if let Some(pane) = state.tree.tab_of_terminal(terminal).map(|tab| tab.pane_id.as_str().to_owned()) {
+            state.focused_pane = Some(pane);
+        }
         if self.building.get() {
             return;
         }
@@ -1262,6 +1349,31 @@ impl Window {
         if self.ui.window.is_active() {
             self.acknowledge_terminal(terminal);
         }
+    }
+
+    fn browser_view(&self, id: &cmux::BrowserId, pane: &str) -> BrowserView {
+        let key = id.as_str().to_owned();
+        if let Some(view) = self.state.borrow().browsers.get(&key) {
+            return view.clone();
+        }
+        let (backend, url) = {
+            let state = self.state.borrow();
+            let url = state.tree.browsers.get(&key).map(|b| b.url.clone()).unwrap_or_default();
+            (state.backend.clone(), url)
+        };
+        let view = BrowserView::new(&backend, id.clone(), &url);
+        let focus = gtk::EventControllerFocus::new();
+        let this = self.clone();
+        let pane = pane.to_owned();
+        focus.connect_enter(move |_| {
+            if let Ok(mut state) = this.state.try_borrow_mut() {
+                state.focused_pane = Some(pane.clone());
+                state.focused_terminal = None;
+            }
+        });
+        view.root.add_controller(focus);
+        self.state.borrow_mut().browsers.insert(key, view.clone());
+        view
     }
 
     fn terminal_view(&self, id: &cmux::TerminalId) -> TerminalView {

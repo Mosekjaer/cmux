@@ -22,3 +22,4 @@ async-channel = "2"
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 pangocairo = "0.22"
+serde_json.workspace = true
