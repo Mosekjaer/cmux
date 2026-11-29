@@ -750,15 +750,55 @@ impl Window {
     fn paste(&self) {
         let Some(terminal) = self.state.borrow().focused_terminal.clone() else { return };
         let Ok(id) = cmux::TerminalId::parse(terminal) else { return };
-        let backend = self.state.borrow().backend.clone();
+        let this = self.clone();
         self.ui.window.clipboard().read_text_async(gio::Cancellable::NONE, move |result| {
             if let Ok(Some(text)) = result {
-                let text = text.to_string();
-                backend.run(move |client| {
-                    client.current_session().terminal(id).write_text(text).map(drop)
-                });
+                this.paste_text(id, text.to_string());
             }
         });
+    }
+
+    /// Writes pasted text to a terminal. The session's write operation has
+    /// no bracketed-paste flag, so in a shell every newline runs a command;
+    /// text with more than one line is therefore confirmed first.
+    fn paste_text(&self, id: cmux::TerminalId, text: String) {
+        let lines = text.trim_end_matches('\n').lines().count();
+        let backend = self.state.borrow().backend.clone();
+        let write = move |text: String| {
+            backend.run(move |client| {
+                client.current_session().terminal(id).write_text(text).map(drop)
+            });
+        };
+        if lines <= 1 {
+            write(text);
+            return;
+        }
+        let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+        let preview = gtk::Label::builder()
+            .label(preview)
+            .xalign(0.0)
+            .wrap(false)
+            .css_classes(["monospace"])
+            .build();
+        preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Indsæt {lines} linjer?"))
+            .body("I en shell køres hver linje som en kommando, så snart den er indsat.")
+            .extra_child(&preview)
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "Annullér"), ("paste", "Indsæt")]);
+        dialog.set_response_appearance("paste", adw::ResponseAppearance::Suggested);
+        let pending = RefCell::new(Some((write, text)));
+        dialog.connect_response(None, move |_, response| {
+            if response == "paste"
+                && let Some((write, text)) = pending.borrow_mut().take()
+            {
+                write(text);
+            }
+        });
+        dialog.present(Some(&self.ui.window));
     }
 
     fn restart_engine(&self) {

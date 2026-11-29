@@ -21,7 +21,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Runs as a user service | done | `systemctl --user is-active cmux-tui.service` gives `active`; socket `/run/user/1000/cmux-tui-1000/main.sock` |
 | Terminals inherit the graphical session | done | a shell in the service prints `WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0`, empty `VTE_VERSION` |
 | CLI | done | `cmux` is a symlink to `cmux-tui`; `cmux workspace list`, `cmux terminal <id> screen read` |
-| Engine test suite on this machine | missing | `cargo test -p cmux-tui-core` has not been run here |
+| Engine test suite on this machine | partial | `cargo test -p cmux-pty -p ghostty-vt -p cmux-tui-core`: 1567 passed, 2 failed in `cmux-tui-core` (`killed_kitty_surface_cannot_block_the_next_terminal_reservation`, `journal_review_maintenance_diagnostic_hides_upstream_errors`); both pass when run alone, so they depend on load in the parallel run. The other crates' suites were not run |
 
 ## Tallymux
 
@@ -37,7 +37,7 @@ Status: **done** (works, with evidence), **partial** (works with a stated gap),
 | Tabs in a pane | partial | new tab, switch by click, close (Ctrl+Shift+W); no close button on the tab, no rename, no drag between panes |
 | Terminal rendering | done | colours, bold, italic, underline, inverse, CJK, emoji, 16-colour palette rendered from the session's render stream |
 | Keyboard input | done | text through the input method, named keys and Ctrl/Alt chords through the session's encoder |
-| Paste | partial | Ctrl+Shift+V writes the clipboard text; it is not bracketed, so a multi-line paste runs line by line in a shell |
+| Paste | partial | Ctrl+Shift+V writes the clipboard text; `terminal.input.write` has no bracketed-paste flag, so text with more than one line is confirmed in a dialog first (dialog not exercised by a UI test) |
 | Selection and copy | done | drag selects, Ctrl+Shift+C copies, pasted back in the same test |
 | Mouse in terminal programs | partial | clicks and wheel are sent with `terminal.input.mouse`; drag is always a local selection, and nothing was tested inside vim or htop |
 | Scrollback | done | wheel moved the view into history (`seq 200` showed 163 to 181) |
