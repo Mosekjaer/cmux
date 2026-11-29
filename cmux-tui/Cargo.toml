@@ -34,6 +34,8 @@ members = [
     "crates/cmux-test-exec",
     "crates/cmux-tui",
     "crates/cmux-wg",
+    # Linux GTK frontend. Not a default member: it needs GTK4 and libadwaita.
+    "crates/cmux-gtk",
 ]
 default-members = [
     "crates/cmux-cloud-cli",

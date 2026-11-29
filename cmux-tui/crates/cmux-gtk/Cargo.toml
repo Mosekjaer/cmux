@@ -1,0 +1,24 @@
+[package]
+name = "cmux-gtk"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish.workspace = true
+description = "Tallymux: GTK4/libadwaita frontend for the cmux-tui session (Linux)"
+
+[[bin]]
+name = "tallymux"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+cmux = { package = "cmux-sdk", path = "../../bindings/rust" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+async-channel = "2"
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+pangocairo = "0.22"

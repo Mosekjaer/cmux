@@ -950,6 +950,11 @@ fn decode_render_snapshot(value: Value) -> Result<RenderSnapshot> {
             "render snapshot must contain each viewport row exactly once".to_string(),
         ));
     }
+    // The session also sends inline-graphics placements and the history
+    // epoch. This SDK does not model them yet; dropping them keeps the text
+    // grid usable instead of failing the whole stream on an additive field.
+    object.remove("graphics");
+    object.remove("history_epoch");
     finish(object, "render snapshot")?;
     Ok(RenderSnapshot { size, cursor, default_fg, default_bg, scrollback_rows, rows })
 }
@@ -980,6 +985,11 @@ fn decode_render_patch(value: Value) -> Result<RenderPatch> {
             "render resize patch rows must equal size.rows".to_string(),
         ));
     }
+    // The session also sends inline-graphics placements and the history
+    // epoch. This SDK does not model them yet; dropping them keeps the text
+    // grid usable instead of failing the whole stream on an additive field.
+    object.remove("graphics");
+    object.remove("history_epoch");
     finish(object, "render patch")?;
     Ok(RenderPatch { cursor, full_reset, size, default_fg, default_bg, scrollback_rows, rows })
 }
