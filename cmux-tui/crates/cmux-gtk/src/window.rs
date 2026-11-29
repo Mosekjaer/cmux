@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use cmux::{
-    AgentState, BrowserCreateOptions, Client, CreatePaneOptions, CreateScreenOptions, Direction, LayoutDirection, LayoutNode, Pane, PaneId, ScreenId, Size, SplitId,
+    AgentState, BrowserCreateOptions, Client, CreatePaneOptions, CreateScreenOptions, Direction, LayoutDirection, LayoutNode, MoveDestination, Pane, PaneId, ScreenId, Size, SplitId,
     SplitOptions, SplitRatioOptions, TabContentId, TabId, TerminalCreateOptions, WorkspaceId,
 };
 use gtk::{gio, glib};
@@ -120,6 +120,7 @@ struct State {
     provider: BrowserProvider,
     browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    dragged: Option<Dragged>,
     /// The terminal the search bar searches: the one focused when it opened.
     search_target: Option<String>,
     /// The pane that last had the keyboard, terminal or browser.
@@ -148,6 +149,14 @@ pub struct Window {
 }
 
 /// Where a pane sits, as owned ids a command thread can use.
+/// What a drag in progress carries. Drags never leave the window, so the
+/// payload stays here and the drop reads it back.
+#[derive(Clone)]
+enum Dragged {
+    Tab(PanePath, TabId),
+    Workspace(WorkspaceId),
+}
+
 #[derive(Clone)]
 struct PanePath {
     workspace: WorkspaceId,
@@ -349,6 +358,7 @@ impl Window {
                 provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                dragged: None,
                 search_target: None,
                 focused_pane: None,
                 sidebar_signature: String::new(),
@@ -1484,7 +1494,7 @@ impl Window {
             return;
         }
         self.ui.sidebar.remove_all();
-        for (id, name, cwd, unread, agent, account) in rows {
+        for (position, (id, name, cwd, unread, agent, account)) in rows.into_iter().enumerate() {
             let name_label = gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).build();
             name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1530,6 +1540,7 @@ impl Window {
                 _ => {}
             }
             let row = gtk::ListBoxRow::builder().child(&body).name(&id).build();
+            self.connect_workspace_drag(&row, &id, position as u32);
             self.ui.sidebar.append(&row);
             if selected.as_deref() == Some(id.as_str()) {
                 self.ui.sidebar.select_row(Some(&row));
@@ -1743,6 +1754,79 @@ impl Window {
         }
     }
 
+    /// A drag source that records what is being dragged for the drop to read.
+    fn drag_source(&self, dragged: Dragged) -> gtk::DragSource {
+        let source = gtk::DragSource::builder().actions(gtk::gdk::DragAction::MOVE).build();
+        let this = self.clone();
+        source.connect_prepare(move |_, _, _| {
+            this.state.borrow_mut().dragged = Some(dragged.clone());
+            Some(gtk::gdk::ContentProvider::for_value(&"limux-drag".to_value()))
+        });
+        let this = self.clone();
+        source.connect_drag_end(move |_, _, _| {
+            this.state.borrow_mut().dragged = None;
+        });
+        source
+    }
+
+    /// Accepts a dragged tab and moves it to `index` in the pane at `path`.
+    fn tab_drop_target(&self, path: PanePath, index: u32) -> gtk::DropTarget {
+        let target = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+        let this = self.clone();
+        target.connect_drop(move |_, _, _, _| {
+            let Some(Dragged::Tab(from, tab)) = this.state.borrow_mut().dragged.take() else {
+                return false;
+            };
+            let to = path.clone();
+            // Within a pane, leaving a slot shifts the tabs after it left.
+            let index = {
+                let state = this.state.borrow();
+                let own = state
+                    .tree
+                    .tabs_of_pane(from.pane.as_str())
+                    .iter()
+                    .find(|other| other.id == tab)
+                    .map(|other| other.index);
+                match own {
+                    Some(own) if from.pane == to.pane && own < index => index - 1,
+                    _ => index,
+                }
+            };
+            this.state.borrow().backend.run(move |client| {
+                let destination = MoveDestination {
+                    workspace: to.workspace.into(),
+                    screen: to.screen.into(),
+                    pane: to.pane.into(),
+                    index,
+                };
+                from.handle(client).tab(tab).move_to(destination).map(drop)
+            });
+            true
+        });
+        target
+    }
+
+    /// Lets a workspace row be dragged, and dropped on to take its place.
+    fn connect_workspace_drag(&self, row: &gtk::ListBoxRow, id: &str, position: u32) {
+        let Some(workspace) = self.state.borrow().tree.workspaces.get(id).map(|w| w.id.clone())
+        else {
+            return;
+        };
+        row.add_controller(self.drag_source(Dragged::Workspace(workspace)));
+        let target = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+        let this = self.clone();
+        target.connect_drop(move |_, _, _, _| {
+            let Some(Dragged::Workspace(moved)) = this.state.borrow_mut().dragged.take() else {
+                return false;
+            };
+            this.state.borrow().backend.run(move |client| {
+                client.current_session().workspace(moved).move_to(position).map(drop)
+            });
+            true
+        });
+        row.add_controller(target);
+    }
+
     fn build_pane(&self, path: PanePath, used: &mut Vec<String>) -> gtk::Widget {
         let state = self.state.borrow();
         let tree = &state.tree;
@@ -1803,6 +1887,9 @@ impl Window {
                 }
             });
             button.add_controller(double);
+            item.add_controller(self.drag_source(Dragged::Tab(path.clone(), tab.id.clone())));
+            // Dropping on a tab puts the dragged tab at its place.
+            item.add_controller(self.tab_drop_target(path.clone(), tab.index));
             strip.append(&item);
             if is_active {
                 match &tab.content_id {
@@ -1820,6 +1907,8 @@ impl Window {
         let target = path.clone();
         add.connect_clicked(move |_| this.new_tab_in(target.clone()));
         strip.append(&add);
+        // Dropping beside the tabs appends to this pane.
+        strip.add_controller(self.tab_drop_target(path.clone(), tabs.len() as u32));
         drop(state);
 
         if let Some(id) = pending_terminal {
