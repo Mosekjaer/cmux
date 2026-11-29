@@ -19,6 +19,7 @@ use crate::backend::{Backend, UiEvent};
 use crate::browser::BrowserView;
 use crate::browser_provider::{BrowserProvider, BrowserTabs};
 use crate::model::{CLIENT_ID, Tree, is_unread};
+use crate::remote::Remote;
 use crate::accounts::{self, Accounts};
 use crate::settings::Settings;
 use crate::terminal::TerminalView;
@@ -29,6 +30,7 @@ mod preferences;
 /// The palette and the shortcut settings list them in this order.
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("Nyt vindue", "new-window", "<Ctrl><Shift><Alt>n"),
+    ("Forbind til SSH-vært", "connect-ssh", ""),
     ("Nyt workspace", "new-workspace", "<Ctrl><Shift>n"),
     ("Åbn mappe som workspace", "open-folder", "<Ctrl><Shift>o"),
     ("Omdøb workspace", "rename-workspace", "<Ctrl><Shift>r"),
@@ -121,6 +123,7 @@ struct State {
     provider: BrowserProvider,
     browser_tabs: BrowserTabs,
     focused_terminal: Option<String>,
+    remote: Option<Remote>,
     dragged: Option<Dragged>,
     /// The terminal the search bar searches: the one focused when it opened.
     search_target: Option<String>,
@@ -176,7 +179,14 @@ impl PanePath {
 }
 
 impl Window {
-    pub fn new(app: &adw::Application, backend: Backend, browser_provider: BrowserProvider) -> Self {
+    /// `remote` is the SSH link of a window that shows another machine's
+    /// session; the link ends when the window closes.
+    pub fn new(
+        app: &adw::Application,
+        backend: Backend,
+        browser_provider: BrowserProvider,
+        remote: Option<Remote>,
+    ) -> Self {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -197,7 +207,10 @@ impl Window {
             .child(&sidebar)
             .build();
         let sidebar_header = adw::HeaderBar::builder()
-            .title_widget(&adw::WindowTitle::new("Workspaces", ""))
+            .title_widget(&adw::WindowTitle::new(
+                "Workspaces",
+                remote.as_ref().map_or("", |remote| remote.host.as_str()),
+            ))
             .show_end_title_buttons(false)
             .build();
         let new_workspace = gtk::Button::builder()
@@ -221,6 +234,7 @@ impl Window {
         let menu = gio::Menu::new();
         let workspace_menu = gio::Menu::new();
         workspace_menu.append(Some("Nyt vindue"), Some("app.new-window"));
+        workspace_menu.append(Some("Forbind til SSH-vært…"), Some("app.connect-ssh"));
         workspace_menu.append(Some("Nyt workspace"), Some("win.new-workspace"));
         workspace_menu.append(Some("Åbn mappe som workspace…"), Some("win.open-folder"));
         workspace_menu.append(Some("Omdøb workspace…"), Some("win.rename-workspace"));
@@ -357,6 +371,7 @@ impl Window {
                 provider: browser_provider,
                 browser_tabs: BrowserTabs::new(),
                 focused_terminal: None,
+                remote,
                 dragged: None,
                 search_target: None,
                 focused_pane: None,
@@ -385,6 +400,7 @@ impl Window {
             state.terminals.clear();
             state.browsers.clear();
             state.backend.stop();
+            state.remote = None;
             glib::Propagation::Proceed
         });
         this.connect_sidebar();
@@ -515,6 +531,14 @@ impl Window {
             Box::new(|w| {
                 if let Some(app) = w.ui.window.application() {
                     app.activate_action("new-window", None);
+                }
+            }),
+        );
+        add(
+            "connect-ssh",
+            Box::new(|w| {
+                if let Some(app) = w.ui.window.application() {
+                    app.activate_action("connect-ssh", None);
                 }
             }),
         );
@@ -1105,6 +1129,12 @@ impl Window {
     fn restart_engine(&self) {
         // Only the default session belongs to the systemd unit. A window on
         // another session must not restart the user's engine.
+        if let Some(host) = self.state.borrow().remote.as_ref().map(|remote| remote.host.clone()) {
+            self.ui.toasts.add_toast(adw::Toast::new(&format!(
+                "Sessionen på {host} genstartes ikke herfra"
+            )));
+            return;
+        }
         let session = std::env::var("LIMUX_SESSION").unwrap_or_else(|_| "main".to_owned());
         if session != "main" {
             self.ui.toasts.add_toast(adw::Toast::new(&format!(

@@ -70,7 +70,15 @@ impl BrowserLink {
 
 impl Backend {
     pub fn start(session: &str) -> (Self, async_channel::Receiver<UiEvent>) {
-        let config = Config::from_env_or_default_session(session);
+        Self::start_at(Config::from_env_or_default_session(session))
+    }
+
+    /// Connects to the session behind an exact socket.
+    pub fn start_socket(socket: &std::path::Path) -> (Self, async_channel::Receiver<UiEvent>) {
+        Self::start_at(Config::from_socket_path(socket))
+    }
+
+    fn start_at(config: Config) -> (Self, async_channel::Receiver<UiEvent>) {
         let (ui, ui_rx) = async_channel::unbounded();
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let slot: Arc<RwLock<Option<Client>>> = Arc::new(RwLock::new(None));

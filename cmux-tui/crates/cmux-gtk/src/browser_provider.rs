@@ -74,6 +74,13 @@ impl BrowserProvider {
         Self { messages }
     }
 
+    /// A provider that does nothing. A remote session cannot reach a Chrome
+    /// on this machine, so its windows offer none.
+    pub fn disabled() -> Self {
+        let (messages, _) = mpsc::channel::<Message>();
+        Self { messages }
+    }
+
     pub fn set_tabs(&self, tabs: BrowserTabs) {
         let _ = self.messages.send(Message::Tabs(tabs));
     }
