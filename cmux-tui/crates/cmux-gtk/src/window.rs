@@ -26,6 +26,7 @@ use crate::terminal::TerminalView;
 
 mod changes;
 mod chat;
+mod plugins;
 mod preferences;
 
 /// The commands of the window: label, action name and default shortcut.
@@ -61,6 +62,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Mindre skrift", "zoom-out", "<Ctrl>minus"),
     ("Nulstil skriftstørrelse", "zoom-reset", "<Ctrl>0"),
     ("Indstillinger", "preferences", "<Ctrl>comma"),
+    ("Plugins", "plugins", ""),
     ("Genstart motoren", "restart-engine", ""),
 ];
 
@@ -272,6 +274,7 @@ impl Window {
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
         engine_menu.append(Some("Indstillinger"), Some("win.preferences"));
+        engine_menu.append(Some("Plugins"), Some("win.plugins"));
         engine_menu.append(Some("Genstart motoren"), Some("win.restart-engine"));
         menu.append_section(None, &engine_menu);
         let menu_button = gtk::MenuButton::builder()
@@ -616,6 +619,7 @@ impl Window {
             Box::new(|w| w.ui.split.set_show_sidebar(!w.ui.split.shows_sidebar())),
         );
         add("preferences", Box::new(Window::show_preferences));
+        add("plugins", Box::new(Window::show_plugins));
         add("restart-engine", Box::new(Window::restart_engine));
     }
 

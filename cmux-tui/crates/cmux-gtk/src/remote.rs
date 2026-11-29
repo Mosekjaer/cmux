@@ -47,7 +47,7 @@ pub fn valid_session(session: &str) -> bool {
         && session.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-fn engine_binary() -> PathBuf {
+pub fn engine_binary() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join("cmux-tui")))
