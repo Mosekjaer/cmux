@@ -14,6 +14,7 @@ mod palette;
 mod remote;
 mod search;
 mod settings;
+mod transcript;
 mod terminal;
 mod window;
 

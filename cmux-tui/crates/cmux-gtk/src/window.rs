@@ -25,6 +25,7 @@ use crate::settings::Settings;
 use crate::terminal::TerminalView;
 
 mod changes;
+mod chat;
 mod preferences;
 
 /// The commands of the window: label, action name and default shortcut.
@@ -48,6 +49,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Fokus ned", "focus-down", "<Ctrl><Shift>Down"),
     ("Søg i terminalen", "find", "<Ctrl><Shift>f"),
     ("Vis ændringer (git diff)", "changes", "<Ctrl><Shift>g"),
+    ("Vis terminalens agent som chat", "agent-chat", "<Ctrl><Shift>a"),
     ("Kopiér markering", "copy", "<Ctrl><Shift>c"),
     ("Indsæt", "paste", "<Ctrl><Shift>v"),
     ("Kommandopalet", "command-palette", "<Ctrl><Shift>p"),
@@ -83,6 +85,9 @@ const CSS: &str = "
 .tm-tab-close:hover { opacity: 1; }
 .tm-pane { border: 1px solid alpha(currentColor, 0.12); }
 .tm-ws-sub { font-size: 0.85em; opacity: 0.65; }
+.tm-chat-user { padding: 8px 12px; border-radius: 12px; background: alpha(@accent_bg_color, 0.25); }
+.tm-chat-assistant { padding: 2px 0; }
+.tm-chat-tool { font-family: monospace; font-size: 0.85em; opacity: 0.6; }
 .tm-account { font-size: 0.8em; padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.12); }
 .tm-unread { color: @warning_color; font-weight: 700; }
 .tm-pane-unread { border: 2px solid @accent_color; }
@@ -250,6 +255,7 @@ impl Window {
         pane_menu.append(Some("Ny browser-fane"), Some("win.new-browser"));
         pane_menu.append(Some("Søg i terminalen"), Some("win.find"));
         pane_menu.append(Some("Vis ændringer"), Some("win.changes"));
+        pane_menu.append(Some("Agent-chat"), Some("win.agent-chat"));
         pane_menu.append(Some("Luk fane"), Some("win.close-tab"));
         menu.append_section(None, &pane_menu);
         let engine_menu = gio::Menu::new();
@@ -556,6 +562,7 @@ impl Window {
         add("command-palette", Box::new(Window::command_palette));
         add("find", Box::new(Window::find));
         add("changes", Box::new(Window::show_changes));
+        add("agent-chat", Box::new(Window::show_agent_chat));
         add("open-folder", Box::new(Window::choose_folder));
         add("zoom-in", Box::new(|w| w.zoom(1.0)));
         add("zoom-out", Box::new(|w| w.zoom(-1.0)));
